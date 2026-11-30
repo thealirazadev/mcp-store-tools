@@ -16,6 +16,9 @@ from typing import Any
 import httpx
 
 MAX_TEXT = 2000
+# Titles, vendors, tags, option values: Shopify's own limit for these is 255 characters.
+MAX_SHORT_TEXT = 255
+MAX_TAGS = 30
 # Shopify's public sample store: real Storefront API responses, no token needed.
 DEMO_SHOP = "mock.shop"
 RETRY_STATUS = frozenset({429, 430, 500, 502, 503, 504})
@@ -204,6 +207,19 @@ POLICIES_QUERY = (
 )
 
 
+# Characters a person reading the answer never sees but a model reads: control characters
+# (whitespace ones become spaces instead), zero-width and bidirectional formatting marks, and
+# the Unicode tag and variation-selector ranges, which can spell out a whole hidden instruction
+# ("ASCII smuggling"). The zero-width joiner and non-joiner stay, because emoji sequences and
+# several scripts need them and alone they cannot carry text, as do the emoji variation
+# selectors U+FE0E and U+FE0F.
+_INVISIBLE = re.compile(
+    "[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\xad\u061c\u180e\u200b\u200e\u200f"
+    "\u202a-\u202e\u2060-\u206f\ufe00-\ufe0d\ufeff\ufff9-\ufffb"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+
+
 class StorefrontError(Exception):
     """A failure safe to show the model: no tokens, URLs with secrets, or stack traces."""
 
@@ -236,9 +252,21 @@ def plain_text(value: str | None, limit: int = MAX_TEXT) -> str:
     parser = _TextExtractor()
     parser.feed(value)
     parser.close()
-    text = html.unescape("".join(parser.parts))
-    text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    text = _INVISIBLE.sub("", html.unescape("".join(parser.parts)))
+    text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r"\s*\n\s*", "\n", text).strip()
+    return _cap(text, limit)
+
+
+def short_text(value: str | None, limit: int = MAX_SHORT_TEXT) -> str:
+    """A one-line store field (title, vendor, tag, option) with invisible characters removed
+    and its length capped, so it cannot hide instructions or flood the model's context."""
+    if not value:
+        return ""
+    return _cap(" ".join(_INVISIBLE.sub("", value).split()), limit)
+
+
+def _cap(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
@@ -451,7 +479,7 @@ class Storefront:
         return [
             {
                 "handle": c["handle"],
-                "title": c["title"],
+                "title": short_text(c["title"]),
                 "description": plain_text(c.get("description"), limit=500),
                 "url": c.get("onlineStoreUrl") or "",
             }
@@ -496,7 +524,7 @@ class Storefront:
             policy = shop.get(field)
             if policy:
                 found[kind] = {
-                    "title": policy["title"],
+                    "title": short_text(policy["title"]),
                     "url": policy.get("url") or "",
                     "text": plain_text(policy.get("body"), limit=8000),
                 }
@@ -521,7 +549,7 @@ class Storefront:
         shop, local = data["shop"], data.get("localization") or {}
         payments = shop.get("paymentSettings") or {}
         return {
-            "name": shop["name"],
+            "name": short_text(shop["name"]),
             "description": plain_text(shop.get("description"), limit=500),
             "url": (shop.get("primaryDomain") or {}).get("url") or "",
             "currency": payments.get("currencyCode") or "",
@@ -529,7 +557,11 @@ class Storefront:
             "card_brands": payments.get("acceptedCardBrands") or [],
             "wallets": payments.get("supportedDigitalWallets") or [],
             "markets": [
-                {"country": c["isoCode"], "name": c["name"], "currency": c["currency"]["isoCode"]}
+                {
+                    "country": c["isoCode"],
+                    "name": short_text(c["name"]),
+                    "currency": c["currency"]["isoCode"],
+                }
                 for c in local.get("availableCountries") or []
             ],
             "languages": [lang["isoCode"] for lang in local.get("availableLanguages") or []],
@@ -553,7 +585,7 @@ class Storefront:
             {
                 "kind": "article" if entry.get("__typename") == "Article" else "page",
                 "handle": entry["handle"],
-                "title": entry["title"],
+                "title": short_text(entry["title"]),
                 "url": entry.get("onlineStoreUrl") or "",
                 "text": _content_text(entry, 3000),
             }
@@ -710,7 +742,7 @@ class Storefront:
 
 
 def _option_key(text: str) -> str:
-    key = re.sub(r"[\s\-_.]", "", text.lower())
+    key = re.sub(r"[\s\-_.]", "", _INVISIBLE.sub("", text).lower())
     return _SIZE_ALIASES.get(key, key)
 
 
@@ -726,11 +758,13 @@ def _variant(v: dict[str, Any]) -> dict[str, Any]:
     compare = v.get("compareAtPrice")
     return {
         "id": _numeric_id(v["id"]),
-        "title": v["title"],
+        "title": short_text(v["title"]),
         "available": v["availableForSale"],
         "price": _money(v["price"]),
         "compare_at_price": _money(compare) if compare else "",
-        "options": {o["name"]: o["value"] for o in v.get("selectedOptions") or []},
+        "options": {
+            short_text(o["name"]): short_text(o["value"]) for o in v.get("selectedOptions") or []
+        },
         "quantity_available": _quantity(v),
     }
 
@@ -771,17 +805,23 @@ def _product(node: dict[str, Any]) -> dict[str, Any]:
     price = _money(low) if low["amount"] == high["amount"] else f"{_money(low)} to {_money(high)}"
     return {
         "handle": node["handle"],
-        "title": node["title"],
+        "title": short_text(node["title"]),
         "description": plain_text(node.get("description")),
-        "vendor": node.get("vendor") or "",
-        "type": node.get("productType") or "",
-        "tags": node.get("tags") or [],
+        "vendor": short_text(node.get("vendor")),
+        "type": short_text(node.get("productType")),
+        "tags": _tags(node.get("tags")),
         "price": price,
         "available": node["availableForSale"],
         "url": node.get("onlineStoreUrl") or "",
         "image": (node.get("featuredImage") or {}).get("url") or "",
         **_sale(node),
     }
+
+
+def _tags(tags: list[str] | None) -> list[str]:
+    """At most MAX_TAGS tags: a product may carry 250, which would flood every listing."""
+    cleaned = (short_text(tag, 100) for tag in tags or [])
+    return [tag for tag in cleaned if tag][:MAX_TAGS]
 
 
 def _sale(node: dict[str, Any]) -> dict[str, Any]:
