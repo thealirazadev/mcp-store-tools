@@ -7,7 +7,9 @@ A listing-quality report for the merchant, built only from what shoppers can see
 Call `audit_catalog`. It walks up to `max_products` published products (default 1,000) in the
 server and returns, per check, a `label`, `count`, `percent`, and up to `examples_per_check`
 products with links, plus `top_issues` and a `scope` note. If `truncated` is true, say how many
-products were checked and offer to run it again with a higher `max_products` (up to 5,000).
+products were checked. When `products_checked` equals `max_products`, offer to run it again with
+a higher `max_products` (up to 5,000); when it is lower, the store answered too slowly for the
+walk's 40-second budget, so present the result as a sample and suggest trying again later.
 
 | Check | Flags a product when |
 | --- | --- |

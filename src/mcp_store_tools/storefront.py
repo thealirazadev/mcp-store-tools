@@ -626,14 +626,23 @@ class Storefront:
             "are applied at checkout.",
         }
 
+    # A whole-catalog walk is up to 50 sequential pages, each with its own timeout and retries.
+    # MCP clients commonly give up on a tool call after about 60 seconds, which would throw away
+    # every page already read, so a walk stops here and reports what it checked as truncated.
+    WALK_SECONDS = 40.0
+
     def all_products(
         self, max_products: int, collection: str | None = None, country: str | None = None
     ) -> tuple[list[dict[str, Any]], bool] | None:
         """Walk the catalog (or one collection) in title order; returns (products, truncated),
-        or None when the collection does not exist."""
+        or None when the collection does not exist. Truncated means the product cap or the time
+        budget (WALK_SECONDS) ended the walk before the last page."""
         products: list[dict[str, Any]] = []
         cursor = None
+        started = self._clock()
         while len(products) < max_products:
+            if products and self._clock() - started >= self.WALK_SECONDS:
+                return products, True
             size = min(100, max_products - len(products))
             page = self.browse(collection, "title", size, cursor, country)
             if page is None:

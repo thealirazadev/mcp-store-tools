@@ -90,3 +90,50 @@ def test_the_product_cap_stops_the_walk_early() -> None:
     walked = store.all_products(250)
     assert walked is not None and len(walked[0]) == 250 and walked[1] is True
     assert len(requests) == 3  # 100 + 100 + 50, nothing more
+
+
+def test_a_slow_store_ends_the_walk_with_what_was_read() -> None:
+    """Each page takes 15 seconds (a store answering at its timeout): the walk stops at the time
+    budget with the pages it has, instead of outliving the client's tool-call timeout."""
+    requests: list[int] = []
+    now = [0.0]
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        now[0] += 15
+        return catalog_transport(requests, 10**9).handle_request(request)
+
+    store = Storefront(
+        Config("demo.myshopify.com", "t"),
+        transport=httpx.MockTransport(slow),
+        clock=lambda: now[0],
+    )
+    walked = store.all_products(TOTAL)
+    assert walked is not None
+    products, truncated = walked
+    assert truncated is True
+    assert len(requests) == 3 and len(products) == 300  # 45 s >= the 40 s budget
+    assert len({p["handle"] for p in products}) == 300
+
+    deals = store.deals(None, 0, 10, TOTAL)
+    assert deals is not None and deals["truncated"] is True
+    assert deals["products_checked"] == 300
+
+
+def test_the_first_page_is_always_read() -> None:
+    """One page that alone outlasts the budget is still returned: a slow store gives a partial
+    answer, never an empty one."""
+    requests: list[int] = []
+    now = [0.0]
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        now[0] += 100
+        return catalog_transport(requests, 10**9).handle_request(request)
+
+    store = Storefront(
+        Config("demo.myshopify.com", "t"),
+        transport=httpx.MockTransport(slow),
+        clock=lambda: now[0],
+    )
+    walked = store.all_products(TOTAL)
+    assert walked is not None and len(walked[0]) == 100 and walked[1] is True
+    assert len(requests) == 1
