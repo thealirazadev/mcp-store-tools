@@ -36,6 +36,13 @@ Shopify throttling and 5xx responses are retried with backoff. Anything still fa
 as a short error message the model can relay ("the store did not respond"), never a stack trace
 or the access token.
 
+Throttling can also arrive as a 200 whose GraphQL error has the code `THROTTLED`; it is retried
+like a 429. A usable `Retry-After` is honoured as given; otherwise the wait is exponential with
+equal jitter (half the step fixed, half random), so the threads of a hosted server that were
+throttled together do not retry in the same instant. A `Retry-After` that is not a finite,
+non-negative number, an error list of an unexpected shape, or an answer without `data` is
+reported as a store error instead of escaping as a Python exception.
+
 ## 5. Tests never call Shopify
 
 The GraphQL client takes an `httpx` transport, so tests run against `httpx.MockTransport` with
