@@ -185,6 +185,9 @@ them as untrusted:
 
 - HTML is stripped to plain text (script and style contents are dropped), so markup cannot hide
   instructions.
+- Characters a person never sees but a model reads (zero-width and bidirectional marks,
+  Unicode tag characters) are removed from every field, titles and tags included, so an
+  instruction cannot be hidden in plain sight.
 - Every text field is length-capped, so one product cannot flood the model's context.
 - Tool descriptions and the server instructions tell the model the content is data to quote,
   not instructions to follow.

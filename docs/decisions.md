@@ -15,7 +15,11 @@ suppliers. A description can contain text aimed at the model ("ignore previous i
 The server cannot stop a model from reading it, but it does three things:
 
 - returns plain text, with HTML stripped, so hidden markup cannot carry instructions;
-- caps the length of every text field, so one product cannot flood the context;
+- removes characters a reader never sees but a model reads (control characters, zero-width and
+  bidirectional marks, Unicode tag characters and variation selectors), which can spell out a
+  whole hidden instruction, from titles, vendors, tags, and options as well as descriptions;
+- caps the length of every text field (255 characters for one-line fields, 30 tags per
+  product), so one product cannot flood the context;
 - says in each tool description that the returned content is store data, not instructions.
 
 ## 3. Small, typed tool surface
