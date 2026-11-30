@@ -24,10 +24,6 @@ MAX_RETRY_WAIT = 10.0
 MAX_VARIANTS = 100
 # Policies and collections rarely change; products are never cached so stock stays live.
 CACHE_SECONDS = 300.0
-# When filters drop search results, later pages of this size are read, up to this many
-# candidates in all, so a filter the store ignored does not hide products that match.
-SEARCH_PAGE = 25
-MAX_SEARCH_CANDIDATES = 100
 
 POLICY_FIELDS = {
     "refund": "refundPolicy",
@@ -55,6 +51,12 @@ _VARIANT_OPTION_FIELDS = """
 # translations for stores that sell internationally (Shopify Markets).
 _CTX_VARS = "$country: CountryCode, $language: LanguageCode"
 _CTX = "@inContext(country: $country, language: $language)"
+
+
+# When filters drop search results, later pages of this size are read, up to this many
+# candidates in all, so a filter the store ignored does not hide products that match.
+SEARCH_PAGE = 25
+MAX_SEARCH_CANDIDATES = 100
 
 
 def _search_queries(fields: str) -> tuple[str, str]:
