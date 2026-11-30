@@ -50,6 +50,9 @@ Country = Annotated[
         description="ISO country code (GB, DE) for that market's prices and availability",
     ),
 ]
+# Prices go to Shopify as JSON numbers: without a ceiling, 1e400 became float('inf') and the
+# request failed to encode with an unexpected-exception traceback instead of a tool error.
+Price = Annotated[Decimal | None, Field(ge=0, le=1_000_000_000)]
 # Option names and values (Size, M) go to Shopify as filters, so both are bounded.
 OptionText = Annotated[str, Field(min_length=1, max_length=100)]
 RecommendationKind = Literal["similar", "goes_with"]
@@ -91,8 +94,8 @@ def build_server(store: Storefront) -> MCPServer:
     def search_products(
         query: Annotated[str, Field(min_length=1, max_length=200, description="Search words")],
         limit: Annotated[int, Field(ge=1, le=20)] = 5,
-        min_price: Annotated[Decimal | None, Field(ge=0)] = None,
-        max_price: Annotated[Decimal | None, Field(ge=0)] = None,
+        min_price: Price = None,
+        max_price: Price = None,
         in_stock_only: bool = False,
         options: Annotated[
             dict[OptionText, OptionText] | None,
@@ -287,7 +290,10 @@ def build_server(store: Storefront) -> MCPServer:
         ],
         country: Country = None,
     ) -> dict[str, Any]:
-        compared: dict[str, Any] = call(store.compare, list(dict.fromkeys(handles)), country)
+        distinct = list(dict.fromkeys(handles))
+        if len(distinct) < 2:
+            raise ToolError("Give at least two different product handles to compare.")
+        compared: dict[str, Any] = call(store.compare, distinct, country)
         return compared
 
     # Resources: the same read-only data as attachable context, for clients that let the user
