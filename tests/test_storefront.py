@@ -115,6 +115,7 @@ def test_retry_after_is_honoured_and_capped() -> None:
         transport=httpx.MockTransport(lambda r: next(replies)),
         backoff=0.5,
         sleep=waits.append,
+        jitter=lambda: 1.0,
     )
     assert store.query("{ shop { name } }") == {"shop": {}}
     assert waits == [2.0, 10.0, 2.0]
