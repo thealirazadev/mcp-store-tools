@@ -177,6 +177,30 @@ async def test_search_rejects_an_inverted_price_range() -> None:
     assert result.is_error and "min_price" in text(result)
 
 
+@pytest.mark.parametrize("price", ["1e400", "1e30", 1_000_000_001, -1])
+async def test_search_rejects_out_of_range_prices_before_calling_the_store(
+    price: str | int,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    async with client(fakes.transport(calls=calls)) as c:
+        tools = {tool.name: tool for tool in (await c.list_tools()).tools}
+        result = await c.call_tool("search_products", {"query": "shoe", "max_price": price})
+
+    assert result.is_error and "max_price" in text(result)
+    assert calls == []
+    schema = json.dumps(tools["search_products"].input_schema["properties"]["max_price"])
+    assert "1000000000" in schema
+
+
+async def test_compare_needs_two_different_products() -> None:
+    calls: list[dict[str, Any]] = []
+    async with client(fakes.transport(calls=calls)) as c:
+        same = await c.call_tool("compare_products", {"handles": ["trail-runner"] * 3})
+
+    assert same.is_error and "two different" in text(same)
+    assert calls == []
+
+
 async def test_prompts_are_listed_and_name_only_real_tools() -> None:
     async with client() as c:
         prompts = {p.name for p in (await c.list_prompts()).prompts}
