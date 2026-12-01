@@ -134,6 +134,8 @@ claude mcp add my-store --env SHOPIFY_STORE_DOMAIN=your-store.myshopify.com \
 | `SHOPIFY_COUNTRY` | no | ISO country code (`GB`): prices and currency for that market |
 | `SHOPIFY_LANGUAGE` | no | Language code (`FR`, `PT_BR`): translated titles and descriptions |
 | `SHOPIFY_API_VERSION` | no | Storefront API version, default `2026-10` |
+| `MCP_UPSTREAM_PER_CALL` | no | Most store requests one tool call may send, default `60` (`0`: no limit) |
+| `MCP_UPSTREAM_PER_MINUTE` | no | Most store requests one client may send per minute, default `300` (`0`: no limit) |
 
 Policies and collections are cached for five minutes; products, prices, and stock are always
 fetched live. Shopify throttling is retried with backoff, honouring `Retry-After`.
@@ -160,6 +162,12 @@ Each client address may make `MCP_RATE_LIMIT` requests per minute (default 120, 
 variable is empty; `0` turns it off; anything but a whole number stops the server with a
 message); beyond that the server answers 429 with `Retry-After`, protecting the store's
 Storefront API quota.
+
+One request can still fan out: `audit_catalog` and `find_deals` read up to 50 catalog pages. So
+the requests sent to Shopify are budgeted too, retries included: at most `MCP_UPSTREAM_PER_CALL`
+per tool call (default 60) and `MCP_UPSTREAM_PER_MINUTE` per client address per minute (default
+300; over stdio there is one client). A catalog walk that runs out returns the products it read
+with `truncated: true`; any other call over budget returns a tool error saying when to retry.
 
 Set `MCP_AUTH_TOKEN` to require `Authorization: Bearer <token>` on every request (add
 `--header "Authorization: Bearer <token>"` to `claude mcp add`). Read [SECURITY.md](SECURITY.md)
