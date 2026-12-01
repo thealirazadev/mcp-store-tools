@@ -324,6 +324,117 @@ def test_sale_fields_show_compare_at_price_and_percent_off() -> None:
     )
 
 
+def _priced(prices: list[tuple[str, str | None]], more: bool = False) -> dict[str, Any]:
+    """A listing node with these (price, compare-at) variants and the ranges Shopify derives."""
+    money = [Decimal(p) for p, _ in prices]
+    compares = [Decimal(c) for _, c in prices if c]
+
+    def amount(value: Decimal | str) -> dict[str, str]:
+        return {"amount": str(value), "currencyCode": "USD"}
+
+    return {
+        **fakes.PRODUCT,
+        "priceRange": {
+            "minVariantPrice": amount(min(money)),
+            "maxVariantPrice": amount(max(money)),
+        },
+        "compareAtPriceRange": {"maxVariantPrice": amount(max(compares, default="0.0"))},
+        "variantPrices": {
+            "nodes": [
+                {"price": amount(p), "compareAtPrice": amount(c) if c else None} for p, c in prices
+            ],
+            "pageInfo": {"hasNextPage": more},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("prices", "expected"),
+    [
+        # Compare-at set equal to the price on the dearer variant: no variant is discounted,
+        # though the highest compare-at price (50) is far above the lowest price (10).
+        ([("10.0", None), ("50.0", "50.0")], (False, "", 0)),
+        # Only the XL is reduced, 30 to 25: 16% off, not (30 - 20) / 30 = 33%.
+        ([("20.0", None), ("20.0", None), ("25.0", "30.0")], (True, "30.0 USD", 16)),
+        # The cheap variant is the one on sale, which the ranges alone cannot show.
+        ([("10.0", "15.0"), ("50.0", None)], (True, "15.0 USD", 33)),
+        # Several reductions: the deepest one is quoted with its own compare-at price.
+        ([("40.0", "50.0"), ("60.0", "100.0")], (True, "100.0 USD", 40)),
+        ([("5.0", None)], (False, "", 0)),
+    ],
+)
+def test_a_sale_is_judged_per_variant(
+    prices: list[tuple[str, str | None]], expected: tuple[bool, str, int]
+) -> None:
+    from mcp_store_tools.storefront import _product
+
+    product = _product(_priced(prices))
+
+    assert (product["on_sale"], product["compare_at_price"], product["percent_off"]) == expected
+
+
+def test_without_variant_prices_only_a_sale_the_ranges_prove_is_claimed() -> None:
+    from mcp_store_tools.storefront import _product
+
+    def ranges_only(prices: list[tuple[str, str | None]]) -> dict[str, Any]:
+        node = _priced(prices)
+        del node["variantPrices"]
+        return node
+
+    uniform = _product(ranges_only([("80.0", "100.0"), ("80.0", None)]))
+    mixed = _product(ranges_only([("10.0", None), ("50.0", "50.0")]))
+    proven = _product(ranges_only([("10.0", None), ("50.0", "60.0")]))
+
+    assert (uniform["on_sale"], uniform["percent_off"]) == (True, 20)
+    assert (mixed["on_sale"], mixed["percent_off"]) == (False, 0)
+    # At least 16% off is certain (the 60 compare-at variant costs at most 50).
+    assert (proven["on_sale"], proven["percent_off"]) == (True, 16)
+
+
+def test_variants_beyond_the_fetched_prices_still_count_through_the_ranges() -> None:
+    from mcp_store_tools.storefront import _product
+
+    node = _priced([("50.0", None), ("50.0", None)], more=True)
+    node["compareAtPriceRange"] = {"maxVariantPrice": {"amount": "100.0", "currencyCode": "USD"}}
+
+    product = _product(node)
+
+    assert (product["on_sale"], product["percent_off"]) == (True, 50)
+
+
+def test_every_product_query_fetches_variant_prices_and_stock_is_added_once() -> None:
+    from mcp_store_tools import storefront
+
+    listing = [
+        storefront.SEARCH_QUERY,
+        storefront.KEYWORD_QUERY,
+        storefront.BROWSE_QUERY,
+        storefront.COLLECTION_BROWSE_QUERY,
+        storefront.RECOMMENDATIONS_QUERY,
+        storefront.PRODUCT_QUERY,
+    ]
+    assert all("variantPrices: variants(first: 50)" in q for q in listing)
+    assert storefront.PRODUCT_INVENTORY_QUERY.count("quantityAvailable") == 1
+
+
+def test_deals_rank_by_the_real_discount_not_the_price_range() -> None:
+    inflated = {**_priced([("10.0", None), ("50.0", "50.0")]), "handle": "not-on-sale"}
+    modest = {**_priced([("20.0", None), ("25.0", "30.0")]), "handle": "xl-reduced"}
+    deep = {**_priced([("30.0", "60.0")]), "handle": "half-price"}
+
+    def respond(payload: dict[str, Any]) -> dict[str, Any]:
+        info = {"hasNextPage": False, "endCursor": None}
+        return {"data": {"products": {"nodes": [inflated, modest, deep], "pageInfo": info}}}
+
+    found = Storefront(CONFIG, transport=fakes.transport(respond)).deals(None, 0, 10, 100)
+
+    assert found is not None
+    assert [(p["handle"], p["percent_off"]) for p in found["deals"]] == [
+        ("half-price", 50),
+        ("xl-reduced", 16),
+    ]
+
+
 def test_option_search_matches_real_variants_case_insensitively() -> None:
     calls: list[dict[str, Any]] = []
     store = Storefront(CONFIG, transport=fakes.transport(calls=calls))

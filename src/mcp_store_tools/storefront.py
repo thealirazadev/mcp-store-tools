@@ -24,6 +24,8 @@ MAX_RETRY_WAIT = 10.0
 MAX_VARIANTS = 100
 # Policies and collections rarely change; products are never cached so stock stays live.
 CACHE_SECONDS = 300.0
+# Variant prices fetched with every product; beyond these only the price ranges are used.
+SALE_VARIANTS = 50
 
 POLICY_FIELDS = {
     "refund": "refundPolicy",
@@ -33,12 +35,23 @@ POLICY_FIELDS = {
     "subscription": "subscriptionPolicy",
 }
 
-_PRODUCT_FIELDS = """
+# Every variant's price and compare-at price, so a sale is judged per variant (decision 21).
+_VARIANT_PRICE_FIELDS = f"""
+  variantPrices: variants(first: {SALE_VARIANTS}) {{
+    nodes {{ price {{ amount currencyCode }} compareAtPrice {{ amount currencyCode }} }}
+    pageInfo {{ hasNextPage }}
+  }}
+"""
+
+_PRODUCT_FIELDS = (
+    """
   handle title description vendor productType tags onlineStoreUrl availableForSale
   featuredImage { url altText }
   priceRange { minVariantPrice { amount currencyCode } maxVariantPrice { amount currencyCode } }
   compareAtPriceRange { maxVariantPrice { amount currencyCode } }
 """
+    + _VARIANT_PRICE_FIELDS
+)
 
 # Added to search results only when the shopper asks for specific options (size, colour).
 _VARIANT_OPTION_FIELDS = """
@@ -95,13 +108,12 @@ query Product($handle: String!, {_CTX_VARS}) {_CTX} {{
 
 def _with_stock(document: str, anchor: str) -> str:
     """The same query plus stock counts (needs unauthenticated_read_product_inventory)."""
-    stocked = document.replace(anchor, f"{anchor} quantityAvailable")
-    assert stocked != document
-    return stocked
+    assert document.count(anchor) == 1, anchor
+    return document.replace(anchor, f"{anchor} quantityAvailable")
 
 
-PRODUCT_INVENTORY_QUERY = _with_stock(PRODUCT_QUERY, "compareAtPrice { amount currencyCode }")
 _OPTION_ANCHOR = "selectedOptions { name value }"
+PRODUCT_INVENTORY_QUERY = _with_stock(PRODUCT_QUERY, _OPTION_ANCHOR)
 OPTION_SEARCH_STOCK_QUERY = _with_stock(OPTION_SEARCH_QUERY, _OPTION_ANCHOR)
 OPTION_KEYWORD_STOCK_QUERY = _with_stock(OPTION_KEYWORD_QUERY, _OPTION_ANCHOR)
 
@@ -785,13 +797,39 @@ def _product(node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sale(node: dict[str, Any]) -> dict[str, Any]:
-    """Compare-at price and the deepest discount ("up to N% off") across variants."""
-    compare = ((node.get("compareAtPriceRange") or {}).get("maxVariantPrice")) or {}
-    was = Decimal(compare.get("amount") or 0)
-    now = Decimal(node["priceRange"]["minVariantPrice"]["amount"])
-    on_sale = was > now > 0
-    return {
-        "compare_at_price": _money(compare) if on_sale else "",
-        "on_sale": on_sale,
-        "percent_off": int((was - now) * 100 / was) if on_sale else 0,
-    }
+    """The deepest discount any variant has ("up to N% off") and that variant's compare-at price.
+
+    Each variant is judged against its own compare-at price: a product whose $50 variant has a
+    $50 compare-at price and whose $10 variant has none is not on sale, even though its highest
+    compare-at price is above its lowest price. Without variant prices (or beyond the first
+    SALE_VARIANTS), only what the price ranges prove is used, so a sale is never overstated."""
+    best: tuple[Decimal, dict[str, str]] | None = None
+    prices = node.get("variantPrices") or {}
+    for variant in prices.get("nodes") or []:
+        best = _better(best, variant.get("compareAtPrice"), variant["price"]["amount"])
+    if not prices.get("nodes") or (prices.get("pageInfo") or {}).get("hasNextPage"):
+        best = _better(best, *_range_sale(node))
+    if best is None:
+        return {"compare_at_price": "", "on_sale": False, "percent_off": 0}
+    return {"compare_at_price": _money(best[1]), "on_sale": True, "percent_off": int(best[0])}
+
+
+def _range_sale(node: dict[str, Any]) -> tuple[dict[str, str] | None, str]:
+    """The sale the price ranges alone prove. The variant with the highest compare-at price
+    costs at most the highest price, so comparing those two never claims a discount that no
+    variant has; when every variant has one price, it is exact."""
+    compare = ((node.get("compareAtPriceRange") or {}).get("maxVariantPrice")) or None
+    return compare, node["priceRange"]["maxVariantPrice"]["amount"]
+
+
+def _better(
+    best: tuple[Decimal, dict[str, str]] | None, compare: dict[str, str] | None, price: str
+) -> tuple[Decimal, dict[str, str]] | None:
+    """Keep the larger of ``best`` and this compare-at/price pair's percent off."""
+    if not compare:
+        return best
+    was, now = Decimal(compare.get("amount") or 0), Decimal(price)
+    if not was > now > 0:
+        return best
+    percent = (was - now) * 100 / was
+    return (percent, compare) if best is None or percent > best[0] else best

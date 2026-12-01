@@ -150,11 +150,17 @@ Every product tool takes an optional `country`, passed through `@inContext`; on 
 the Canada market returned 9.50 where the default was 10.00. Cart links do not carry a country:
 Shopify's cart permalinks do not document one, so the shopper's market is set at checkout.
 
-## 21. Deals come from compare-at prices
+## 21. Deals come from compare-at prices, judged per variant
 
-A product is on sale when its highest compare-at price is above its lowest price;
-`percent_off` is that gap ("up to N% off"). `find_deals` walks the catalog like the audit and
-ranks by discount, because the Storefront API cannot sort or filter by discount.
+A product is on sale when one of its variants is priced below that variant's own compare-at
+price; `percent_off` is the deepest such discount ("up to N% off") and `compare_at_price` is that
+variant's compare-at price. Every product query fetches the first 50 variants' prices for this.
+Comparing the product's highest compare-at price with its lowest price, as 0.6.0 did, invented
+sales: a $10 variant beside a $50 variant whose compare-at price is also $50 read as "80% off"
+and topped `find_deals`. Beyond the fetched variants, or when a response carries none, only what
+the price ranges prove is used (highest compare-at against highest price), so a discount is
+never overstated. `find_deals` walks the catalog like the audit and ranks by discount, because
+the Storefront API cannot sort or filter by discount.
 
 ## 22. Stock counts are optional and never misleading
 
