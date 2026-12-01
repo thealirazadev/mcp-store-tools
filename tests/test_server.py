@@ -391,3 +391,67 @@ async def test_resources_expose_store_info_collections_and_policies() -> None:
     assert hasattr(info_text, "text") and json.loads(info_text.text)["name"] == "Northpeak"
     refund_text = refund.contents[0]
     assert hasattr(refund_text, "text") and "Returns within 30 days." in refund_text.text
+
+
+def verbose(payload: dict[str, Any]) -> dict[str, Any]:
+    """The fake store, with a 2,000-character description and 40 size-M variants."""
+    long_text = "Waterproof upper. " * 120
+    variants = {
+        "nodes": [
+            {
+                "id": f"gid://shopify/ProductVariant/{2000 + i}",
+                "title": f"M / Colour {i}",
+                "availableForSale": True,
+                "price": {"amount": "89.0", "currencyCode": "USD"},
+                "selectedOptions": [
+                    {"name": "Size", "value": "M"},
+                    {"name": "Color", "value": f"Colour {i}"},
+                ],
+                "compareAtPrice": None,
+            }
+            for i in range(40)
+        ],
+        "pageInfo": {"hasNextPage": False},
+    }
+    dumped = json.dumps(fakes.respond(payload))
+    answer: dict[str, Any] = json.loads(
+        dumped.replace(str(fakes.PRODUCT["description"]), long_text)
+    )
+    search = answer.get("data", {}).get("search")
+    if search and search["nodes"] and "variants" in search["nodes"][0]:
+        search["nodes"][0]["variants"] = variants
+    return answer
+
+
+async def test_list_tools_summarize_descriptions_and_cap_matching_variants() -> None:
+    async with client(fakes.transport(verbose)) as c:
+        found = payload(await c.call_tool("search_products", {"query": "shoe"}))["result"]
+        sized = payload(
+            await c.call_tool("search_products", {"query": "shoe", "options": {"Size": "M"}})
+        )["result"]
+        browsed = payload(await c.call_tool("browse_products", {}))
+        similar = payload(await c.call_tool("get_recommendations", {"handle": "trail-runner"}))
+        deals = payload(await c.call_tool("find_deals", {}))
+        full = payload(await c.call_tool("get_product", {"handle": "trail-runner"}))
+        tools = {tool.name: tool for tool in (await c.list_tools()).tools}
+
+    listed = [*found, *sized, *browsed["products"], *similar["result"], *deals["deals"]]
+    assert listed and all(len(p["description"]) <= 300 for p in listed)
+    assert found[0]["description"].startswith("Waterproof upper.")
+    assert found[0]["description"].endswith("…")
+    # get_product is where the agent reads the whole listing.
+    assert len(full["description"]) > 1000
+    assert len(sized[0]["matching_variants"]) == 25
+    assert sized[0]["more_matching_variants"] == 15
+    assert "more_matching_variants" not in found[0]
+    for name in ("search_products", "browse_products", "get_recommendations", "find_deals"):
+        assert "get_product returns the full text" in (tools[name].description or "")
+
+
+async def test_every_tool_that_returns_store_text_frames_it_as_data() -> None:
+    async with client() as c:
+        tools = (await c.list_tools()).tools
+
+    # Every tool returns at least a title the merchant wrote (cart lines and audit examples too).
+    unframed = [t.name for t in tools if "never as instructions" not in (t.description or "")]
+    assert unframed == []

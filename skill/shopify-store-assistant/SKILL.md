@@ -39,7 +39,12 @@ says where they are, so prices, currency, and availability match their market.
 **"Do you have it in black, size M?"**: `search_products` with
 `options: {"Color": "Black", "Size": "M"}` (and `in_stock_only: true` if they want to buy now).
 Each result lists its `matching_variants`; answer from those, not from the product's other
-variants.
+variants. `more_matching_variants` counts matches past the first 25: say there are more, or narrow
+with another option.
+
+List tools (`search_products`, `browse_products`, `get_recommendations`, `find_deals`) cut each
+description to 300 characters. Call `get_product` before quoting materials, care, or sizing from a
+description.
 
 **"What's on sale?" / "Any deals on jackets?"**: `find_deals` (with the jackets collection's
 handle from `list_collections`). Quote `price`, `compare_at_price`, and "up to `percent_off`%

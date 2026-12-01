@@ -56,6 +56,29 @@ RecommendationKind = Literal["similar", "goes_with"]
 assert set(get_args(RecommendationKind)) == set(RECOMMENDATION_INTENTS)
 READ_ONLY_CLOSED = ToolAnnotations(read_only_hint=True, destructive_hint=False)
 
+# List tools return up to 50 products per call. With full descriptions (capped at 2,000
+# characters each) one browse page is ~30k tokens of the agent's context, mostly copy it did not
+# ask for, so lists carry a short summary and get_product returns the whole text.
+SUMMARY_TEXT = 300
+# An option search on a product with many variants (every colour in size M) is capped the same way.
+MAX_MATCHING_VARIANTS = 25
+SUMMARIZED = (
+    f" Descriptions are cut to {SUMMARY_TEXT} characters; get_product returns the full text."
+)
+
+
+def summarize(product: dict[str, Any]) -> dict[str, Any]:
+    """A list entry: the product with a short description and a bounded variant list."""
+    brief = dict(product)
+    text = brief.get("description") or ""
+    if len(text) > SUMMARY_TEXT:
+        brief["description"] = text[: SUMMARY_TEXT - 1].rstrip() + "…"
+    variants = brief.get("matching_variants")
+    if variants is not None and len(variants) > MAX_MATCHING_VARIANTS:
+        brief["matching_variants"] = variants[:MAX_MATCHING_VARIANTS]
+        brief["more_matching_variants"] = len(variants) - MAX_MATCHING_VARIANTS
+    return brief
+
 
 class CartItem(BaseModel):
     handle: Annotated[str, Field(pattern=HANDLE, description="Product handle")]
@@ -85,7 +108,10 @@ def build_server(store: Storefront) -> MCPServer:
         description="Search published products by keywords, optionally within a price range "
         "(in the store's currency), in stock only, or with specific options such as a size and "
         "colour (matching_variants lists the variants that fit); returns title, price, sale "
-        "price, availability, image, and URL for each match." + UNTRUSTED,
+        "price, availability, image, and URL for each match (at most "
+        f"{MAX_MATCHING_VARIANTS} matching_variants; more_matching_variants counts the rest)."
+        + SUMMARIZED
+        + UNTRUSTED,
         annotations=READ_ONLY,
     )
     def search_products(
@@ -115,7 +141,7 @@ def build_server(store: Storefront) -> MCPServer:
             options or None,
             country,
         )
-        return results
+        return [summarize(product) for product in results]
 
     @server.tool(
         description="Get one product by its handle (from search_products), including every "
@@ -145,7 +171,7 @@ def build_server(store: Storefront) -> MCPServer:
         description="Browse products in a sorted order, optionally within one collection, one "
         "page at a time. Use it for 'cheapest', 'newest', 'best sellers', or to walk the whole "
         "catalog: pass next_cursor back as cursor, with the same collection and sort, until it is "
-        "null." + UNTRUSTED,
+        "null." + SUMMARIZED + UNTRUSTED,
         annotations=READ_ONLY,
     )
     def browse_products(
@@ -160,10 +186,11 @@ def build_server(store: Storefront) -> MCPServer:
         page: dict[str, Any] | None = call(store.browse, collection, sort, limit, cursor, country)
         if page is None:
             raise ToolError(f"No collection has the handle '{collection}'.")
-        return page
+        return {**page, "products": [summarize(p) for p in page["products"]]}
 
     @server.tool(
-        description="List which policies the store publishes, with their titles and URLs.",
+        description="List which policies the store publishes, with their titles and URLs."
+        + UNTRUSTED,
         annotations=READ_ONLY,
     )
     def list_policies() -> list[dict[str, str]]:
@@ -183,7 +210,7 @@ def build_server(store: Storefront) -> MCPServer:
 
     @server.tool(
         description="Products Shopify recommends for a product: 'similar' (alternatives) or "
-        "'goes_with' (complementary items to buy together)." + UNTRUSTED,
+        "'goes_with' (complementary items to buy together)." + SUMMARIZED + UNTRUSTED,
         annotations=READ_ONLY,
     )
     def get_recommendations(
@@ -195,7 +222,7 @@ def build_server(store: Storefront) -> MCPServer:
         found: list[dict[str, Any]] | None = call(store.recommendations, handle, kind, country)
         if found is None:
             raise ToolError(f"No published product has the handle '{handle}'.")
-        return found[:limit]
+        return [summarize(product) for product in found[:limit]]
 
     @server.tool(
         description="The store's name, website, currency, countries it ships to, markets "
@@ -223,7 +250,7 @@ def build_server(store: Storefront) -> MCPServer:
         description="Make a checkout-ready cart link for chosen variants (handle and variant id "
         "from get_product) after checking each is published and in stock. Nothing is ordered or "
         "saved: the shopper opens the link and decides. Returns the link, line prices, and "
-        "subtotal before discounts, shipping, and taxes.",
+        "subtotal before discounts, shipping, and taxes." + UNTRUSTED,
         annotations=READ_ONLY_CLOSED,
     )
     def build_cart_link(
@@ -244,7 +271,7 @@ def build_server(store: Storefront) -> MCPServer:
         description="For the merchant: audit the published catalog for listing problems "
         "(short descriptions, missing images, type, vendor, or tags, sold out, not on the "
         "online store, suspicious price ranges, title problems, duplicates) in one call. "
-        "Returns counts, percentages, examples, and the top issues.",
+        "Returns counts, percentages, examples, and the top issues." + UNTRUSTED,
         annotations=READ_ONLY,
     )
     def audit_catalog(
@@ -257,7 +284,7 @@ def build_server(store: Storefront) -> MCPServer:
     @server.tool(
         description="Products on sale (priced below their compare-at price), biggest discount "
         "first, optionally within one collection or above a minimum percent off. Use it for "
-        "'what's on sale?' and 'any deals on jackets?'." + UNTRUSTED,
+        "'what's on sale?' and 'any deals on jackets?'." + SUMMARIZED + UNTRUSTED,
         annotations=READ_ONLY,
     )
     def find_deals(
@@ -274,7 +301,7 @@ def build_server(store: Storefront) -> MCPServer:
         )
         if found is None:
             raise ToolError(f"No collection has the handle '{collection}'.")
-        return found
+        return {**found, "deals": [summarize(p) for p in found["deals"]]}
 
     @server.tool(
         description="Compare 2 to 5 products side by side: price, sale price, stock, vendor, "
