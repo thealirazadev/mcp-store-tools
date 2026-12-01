@@ -583,3 +583,98 @@ def test_option_search_carries_stock_counts_when_allowed() -> None:
 
     assert "quantityAvailable" in calls[0]["query"]
     assert found["matching_variants"][0]["quantity_available"] == 4
+
+
+def _shirt(i: int) -> dict[str, Any]:
+    colour = "Black" if i % 10 == 9 else "White"
+    price = {"amount": "30.0" if i % 10 == 9 else "90.0", "currencyCode": "USD"}
+    variant = {
+        "id": f"gid://shopify/ProductVariant/{i}",
+        "title": colour,
+        "availableForSale": True,
+        "price": price,
+        "selectedOptions": [{"name": "Color", "value": colour}],
+    }
+    return {
+        **fakes.PRODUCT,
+        "handle": f"shirt-{i}",
+        "title": f"Shirt {i}",
+        "priceRange": {"minVariantPrice": price, "maxVariantPrice": price},
+        "variants": {"nodes": [variant]},
+    }
+
+
+def _filter_ignoring_store(
+    total: int, calls: list[dict[str, Any]], index_empty: bool = False
+) -> httpx.MockTransport:
+    """A store whose search pages correctly but ignores every product filter."""
+
+    def respond(payload: dict[str, Any]) -> dict[str, Any]:
+        keyword = "query ProductsByKeyword" in payload["query"]
+        if index_empty and not keyword:
+            return {"data": {"search": {"nodes": []}}}
+        variables = payload["variables"]
+        start = int(variables.get("after") or 0)
+        end = min(start + variables["first"], total)
+        info = {"hasNextPage": end < total, "endCursor": str(end)}
+        found = {"nodes": [_shirt(i) for i in range(start, end)], "pageInfo": info}
+        return {"data": {"products" if keyword else "search": found}}
+
+    return fakes.transport(respond, calls=calls)
+
+
+def test_option_search_reads_on_when_the_store_ignores_the_option_filter() -> None:
+    calls: list[dict[str, Any]] = []
+    store = Storefront(CONFIG, transport=_filter_ignoring_store(60, calls))
+
+    found = store.search_products("shirt", 3, options={"Color": "black"})
+
+    # The first page (3 white shirts) has no match; later pages find the black ones.
+    assert [p["handle"] for p in found] == ["shirt-9", "shirt-19", "shirt-29"]
+    assert [c["variables"].get("after") for c in calls] == [None, "3", "28"]
+    assert [c["variables"]["first"] for c in calls] == [3, 25, 25]
+    assert all(c["variables"]["filters"] for c in calls)
+
+
+def test_price_filtered_search_reads_on_and_keeps_the_limit() -> None:
+    calls: list[dict[str, Any]] = []
+    store = Storefront(CONFIG, transport=_filter_ignoring_store(60, calls))
+
+    found = store.search_products("shirt", 2, max_price=Decimal("50"))
+
+    assert [p["handle"] for p in found] == ["shirt-9", "shirt-19"]
+    assert len(calls) == 2
+
+
+def test_search_stops_after_the_candidate_budget() -> None:
+    from mcp_store_tools.storefront import MAX_SEARCH_CANDIDATES
+
+    calls: list[dict[str, Any]] = []
+    store = Storefront(CONFIG, transport=_filter_ignoring_store(1000, calls))
+
+    found = store.search_products("shirt", 5, options={"Color": "Red"})
+
+    assert found == []
+    assert sum(c["variables"]["first"] for c in calls) == MAX_SEARCH_CANDIDATES
+    assert len(calls) == 5
+
+
+def test_a_full_first_page_costs_one_request() -> None:
+    calls: list[dict[str, Any]] = []
+    store = Storefront(CONFIG, transport=_filter_ignoring_store(60, calls))
+
+    found = store.search_products("shirt", 5)
+
+    assert len(found) == 5 and len(calls) == 1
+
+
+def test_the_keyword_fallback_reads_on_too() -> None:
+    calls: list[dict[str, Any]] = []
+    store = Storefront(CONFIG, transport=_filter_ignoring_store(60, calls, index_empty=True))
+
+    found = store.search_products("shirt", 2, options={"Color": "Black"})
+
+    assert [p["handle"] for p in found] == ["shirt-9", "shirt-19"]
+    operations = ["Keyword" in c["query"] for c in calls]
+    assert operations[0] is False and all(operations[1:])
+    assert all("filters" not in c["variables"] for c in calls[1:])

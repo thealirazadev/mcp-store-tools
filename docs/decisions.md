@@ -89,6 +89,12 @@ filter would otherwise let the model quote a $40 product to a shopper who asked 
 Search moved from `products(query:)` to `search`, which is Shopify's storefront search with typo
 tolerance and is the only one that accepts `productFilters`.
 
+Checking afterwards alone made results go missing: the search asked for `limit` products, so a
+store that ignored the colour filter returned five shirts of other colours and the answer was
+"none" while black shirts existed further down. When the checks drop results, the client now
+reads on with the search cursor, 25 candidates a page and at most 100 in all, until it has
+`limit` matches. A store that honours its filters still costs one request.
+
 ## 13. Prompts carry the workflows for clients without skills
 
 Not every client loads `SKILL.md`. The server also exposes three MCP prompts (catalog audit,

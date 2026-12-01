@@ -66,20 +66,31 @@ _CTX_VARS = "$country: CountryCode, $language: LanguageCode"
 _CTX = "@inContext(country: $country, language: $language)"
 
 
+# When filters drop search results, later pages of this size are read, up to this many
+# candidates in all, so a filter the store ignored does not hide products that match.
+SEARCH_PAGE = 25
+MAX_SEARCH_CANDIDATES = 100
+
+
 def _search_queries(fields: str) -> tuple[str, str]:
     search = f"""
-query Search($query: String!, $first: Int!, $filters: [ProductFilter!], {_CTX_VARS}) {_CTX} {{
-  search(query: $query, first: $first, types: [PRODUCT], productFilters: $filters,
-         sortKey: RELEVANCE) {{
+query Search(
+  $query: String!, $first: Int!, $after: String, $filters: [ProductFilter!], {_CTX_VARS}
+) {_CTX} {{
+  search(query: $query, first: $first, after: $after, types: [PRODUCT],
+         productFilters: $filters, sortKey: RELEVANCE) {{
     nodes {{ ... on Product {{ {fields} }} }}
+    pageInfo {{ hasNextPage endCursor }}
   }}
 }}
 """
     # Fallback when the storefront search index returns nothing (seen on a new development
     # store, where `search` returned 0 results while these products were published and listed).
     keyword = f"""
-query ProductsByKeyword($query: String!, $first: Int!, {_CTX_VARS}) {_CTX} {{
-  products(first: $first, query: $query, sortKey: RELEVANCE) {{ nodes {{ {fields} }} }}
+query ProductsByKeyword($query: String!, $first: Int!, $after: String, {_CTX_VARS}) {_CTX} {{
+  products(first: $first, after: $after, query: $query, sortKey: RELEVANCE) {{
+    nodes {{ {fields} }} pageInfo {{ hasNextPage endCursor }}
+  }}
 }}
 """
     return search, keyword
@@ -398,49 +409,48 @@ class Storefront:
             filters.append({"available": True})
         variables = {"query": query, "first": limit, "filters": filters or None}
         fallback = {"query": query, "first": limit}
-        if options:
-            found = self._query_stock(
-                OPTION_SEARCH_STOCK_QUERY, OPTION_SEARCH_QUERY, variables, country
-            )
-            nodes = [n for n in found["search"]["nodes"] if n]
-            if not nodes:
-                nodes = self._query_stock(
-                    OPTION_KEYWORD_STOCK_QUERY, OPTION_KEYWORD_QUERY, fallback, country
-                )["products"]["nodes"]
-        else:
-            searched = self.query(SEARCH_QUERY, variables, country)["search"]["nodes"]
-            nodes = [n for n in searched if n]
-            if not nodes:
-                nodes = self.query(KEYWORD_QUERY, fallback, country)["products"]["nodes"]
-
-        # Apply the filters again here: a store whose search ignores a filter must not make
-        # the model quote a product outside the range the shopper asked for.
-        def wanted(node: dict[str, Any]) -> bool:
-            low = Decimal(node["priceRange"]["minVariantPrice"]["amount"])
-            high = Decimal(node["priceRange"]["maxVariantPrice"]["amount"])
-            return (
-                (max_price is None or low <= max_price)
-                and (min_price is None or high >= min_price)
-                and (node["availableForSale"] or not in_stock_only)
-            )
-
-        results = []
-        for node in nodes:
-            if not wanted(node):
-                continue
-            product = _product(node)
-            if options:
-                # Stores often ignore the option filter, so match real variants here.
-                matching = [
-                    _variant(v)
-                    for v in node.get("variants", {}).get("nodes", [])
-                    if _has_options(v, options) and (v["availableForSale"] or not in_stock_only)
-                ]
-                if not matching:
+        keyword, with_variants = False, bool(options)
+        nodes, cursor = self._search_page(keyword, with_variants, variables, country)
+        if not nodes:
+            keyword = True
+            nodes, cursor = self._search_page(keyword, with_variants, fallback, country)
+        results: list[dict[str, Any]] = []
+        handles: set[str] = set()
+        seen = 0
+        while True:
+            seen += len(nodes)
+            for node in nodes:
+                if node["handle"] in handles:
                     continue
-                product["matching_variants"] = matching
-            results.append(product)
-        return results
+                handles.add(node["handle"])
+                product = _search_match(node, min_price, max_price, in_stock_only, options)
+                if product is not None:
+                    results.append(product)
+            # A store that ignores the option or price filter fills a page with products the
+            # checks above drop; read on instead of answering with fewer matches than exist.
+            if len(results) >= limit or cursor is None or seen >= MAX_SEARCH_CANDIDATES:
+                return results[:limit]
+            page = {**(fallback if keyword else variables), "after": cursor}
+            page["first"] = min(SEARCH_PAGE, MAX_SEARCH_CANDIDATES - seen)
+            nodes, cursor = self._search_page(keyword, with_variants, page, country)
+
+    def _search_page(
+        self, keyword: bool, with_variants: bool, variables: dict[str, Any], country: str | None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page of search candidates and the cursor of the next page, if there is one."""
+        if with_variants:
+            stocked, plain = (
+                (OPTION_KEYWORD_STOCK_QUERY, OPTION_KEYWORD_QUERY)
+                if keyword
+                else (OPTION_SEARCH_STOCK_QUERY, OPTION_SEARCH_QUERY)
+            )
+            data = self._query_stock(stocked, plain, variables, country)
+        else:
+            data = self.query(KEYWORD_QUERY if keyword else SEARCH_QUERY, variables, country)
+        found = data["products" if keyword else "search"]
+        info = found.get("pageInfo") or {}
+        cursor = info.get("endCursor") if info.get("hasNextPage") else None
+        return [n for n in found["nodes"] if n], cursor
 
     def get_product(self, handle: str, country: str | None = None) -> dict[str, Any] | None:
         data = self._query_stock(
@@ -719,6 +729,38 @@ class Storefront:
         compared = ("price", "on_sale", "available", "vendor", "type", "options")
         differs = [key for key in compared if len({repr(row[key]) for row in rows}) > 1]
         return {"products": rows, "differs_in": differs}
+
+
+def _search_match(
+    node: dict[str, Any],
+    min_price: Decimal | None,
+    max_price: Decimal | None,
+    in_stock_only: bool,
+    options: dict[str, str] | None,
+) -> dict[str, Any] | None:
+    """The product if it really meets the search filters, else None. The filters are applied
+    again here: a store whose search ignores one must not make the model quote a product outside
+    the range, stock, or options the shopper asked for."""
+    low = Decimal(node["priceRange"]["minVariantPrice"]["amount"])
+    high = Decimal(node["priceRange"]["maxVariantPrice"]["amount"])
+    if (
+        (max_price is not None and low > max_price)
+        or (min_price is not None and high < min_price)
+        or (in_stock_only and not node["availableForSale"])
+    ):
+        return None
+    product = _product(node)
+    if options:
+        # Stores often ignore the option filter, so match real variants here.
+        matching = [
+            _variant(v)
+            for v in node.get("variants", {}).get("nodes", [])
+            if _has_options(v, options) and (v["availableForSale"] or not in_stock_only)
+        ]
+        if not matching:
+            return None
+        product["matching_variants"] = matching
+    return product
 
 
 def _option_key(text: str) -> str:
