@@ -5,6 +5,7 @@ Configure with SHOPIFY_STORE_DOMAIN and SHOPIFY_STOREFRONT_TOKEN (see README), t
 """
 
 import argparse
+import ipaddress
 import json
 import logging
 import os
@@ -461,6 +462,7 @@ def main(argv: list[str] | None = None) -> None:
 def run(server: MCPServer, config: Config, args: argparse.Namespace) -> None:
     if args.transport == "http":
         token = os.environ.get("MCP_AUTH_TOKEN", "").strip() or None
+        check_exposure(args.host, token)
         url = f"http://{args.host}:{args.port}/mcp"
         auth = "bearer token required" if token else "no authentication"
         print(f"mcp-store-tools: serving {config.shop} at {url} ({auth})", file=sys.stderr)
@@ -469,6 +471,47 @@ def run(server: MCPServer, config: Config, args: argparse.Namespace) -> None:
     else:
         print(f"mcp-store-tools: serving {config.shop} over stdio", file=sys.stderr)
         server.run("stdio")
+
+
+def check_exposure(host: str, token: str | None) -> None:
+    """Refuse to serve without a token on an address other machines can reach, unless
+    MCP_ALLOW_UNAUTHENTICATED says so; then warn on every start."""
+    if token or is_loopback(host):
+        return
+    if not allow_unauthenticated():
+        raise SystemExit(
+            f"mcp-store-tools: refusing to serve on {host or 'every address'} without "
+            "MCP_AUTH_TOKEN: anyone who can reach it could call every tool and spend the store's "
+            "Storefront API quota. Set MCP_AUTH_TOKEN, bind --host 127.0.0.1, or set "
+            "MCP_ALLOW_UNAUTHENTICATED=1 to serve anyway (for example behind a proxy that "
+            "authenticates)."
+        )
+    print(
+        f"mcp-store-tools: WARNING: serving on {host or 'every address'} with NO "
+        "authentication (MCP_ALLOW_UNAUTHENTICATED is set). Anyone who can reach this address "
+        "can call every tool. Set MCP_AUTH_TOKEN unless a proxy in front authenticates callers.",
+        file=sys.stderr,
+    )
+
+
+def is_loopback(host: str) -> bool:
+    """True for localhost and loopback addresses (127.0.0.0/8, ::1), which only this machine
+    reaches; any other name or address, including 0.0.0.0, may be reachable from outside."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def allow_unauthenticated() -> bool:
+    value = os.environ.get("MCP_ALLOW_UNAUTHENTICATED", "").strip().lower()
+    if value in ("", "0", "false", "no"):
+        return False
+    if value in ("1", "true", "yes"):
+        return True
+    raise SystemExit("mcp-store-tools: MCP_ALLOW_UNAUTHENTICATED must be 1 or 0")
 
 
 if __name__ == "__main__":

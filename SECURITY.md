@@ -22,6 +22,10 @@ Supported: the latest release. Older versions do not get fixes.
   long random value (`openssl rand -hex 32`) and every request must send
   `Authorization: Bearer <token>`; the comparison is constant-time. The server does not terminate
   TLS: when you expose it beyond localhost, put it behind a reverse proxy with HTTPS so the
-  token is never sent in clear. The Docker image binds `0.0.0.0` inside the container.
+  token is never sent in clear. Without `MCP_AUTH_TOKEN` the server refuses to start on any
+  address other than localhost (`127.0.0.1`, `::1`); set `MCP_ALLOW_UNAUTHENTICATED=1` to serve
+  anyway, for example behind a proxy that authenticates, and it warns on every start. The Docker
+  image binds `0.0.0.0` inside the container and sets that opt-out, so it starts with the
+  warning: publish its port on localhost only (`-p 127.0.0.1:8000:8000`) or set the token.
   Requests are rate limited per client address (`MCP_RATE_LIMIT` per minute, default 120);
   behind a proxy, enable uvicorn's proxy headers so the limit applies to real clients.
