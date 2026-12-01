@@ -5,6 +5,8 @@ change the store or see orders and customers (docs/decisions.md, decision 1).
 """
 
 import html
+import math
+import random
 import re
 import time
 from collections.abc import Callable
@@ -22,6 +24,8 @@ MAX_TAGS = 30
 # Shopify's public sample store: real Storefront API responses, no token needed.
 DEMO_SHOP = "mock.shop"
 RETRY_STATUS = frozenset({429, 430, 500, 502, 503, 504})
+# GraphQL error codes that mean "try again", sent with a 200 status.
+RETRY_CODES = frozenset({"THROTTLED"})
 MAX_RETRY_WAIT = 10.0
 # Enough for every size/colour grid; beyond this the answer is flagged, not silently cut.
 MAX_VARIANTS = 100
@@ -317,8 +321,10 @@ class Storefront:
         backoff: float = 0.5,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        jitter: Callable[[], float] = random.random,
     ) -> None:
         self._clock = clock
+        self._jitter = jitter
         # None until the first product lookup shows whether the token may read stock counts.
         self._inventory: bool | None = None
         self._cache: dict[str, tuple[float, Any]] = {}
@@ -379,9 +385,17 @@ class Storefront:
             if not isinstance(body, dict):
                 raise StorefrontError("The store returned a response that is not JSON.")
             if body.get("errors"):
-                first = body["errors"][0].get("message", "unknown error")
-                raise StorefrontError(f"The store could not answer the query: {first}")
-            data: dict[str, Any] = body.get("data") or {}
+                message, code = _first_error(body["errors"])
+                if code in RETRY_CODES:
+                    # Shopify can answer 200 with a THROTTLED error instead of a 429.
+                    if attempt < self._max_retries:
+                        self._wait(attempt, None)
+                        continue
+                    break
+                raise StorefrontError(f"The store could not answer the query: {message}")
+            data = body.get("data")
+            if not isinstance(data, dict):
+                raise StorefrontError("The store returned no data for the query.")
             return data
         raise StorefrontError("The store is busy. Try again shortly.")
 
@@ -410,11 +424,12 @@ class Storefront:
         return value
 
     def _wait(self, attempt: int, retry_after: str | None) -> None:
-        """Honour the server's Retry-After seconds when given, else exponential backoff."""
-        try:
-            delay = float(retry_after) if retry_after else self._backoff * 2**attempt
-        except ValueError:
-            delay = self._backoff * 2**attempt
+        """Honour the server's Retry-After seconds when given, else exponential backoff with
+        jitter, so callers throttled together do not all retry in the same instant."""
+        delay = _retry_after_seconds(retry_after)
+        if delay is None:
+            step = self._backoff * 2**attempt
+            delay = step / 2 + self._jitter() * step / 2
         self._sleep(min(max(delay, 0.0), MAX_RETRY_WAIT))
 
     def search_products(
@@ -843,11 +858,31 @@ def _content_text(entry: dict[str, Any], limit: int) -> str:
 def _graphql_error(response: httpx.Response) -> str:
     try:
         errors = response.json().get("errors")
-    except ValueError:
+    except (ValueError, AttributeError):
         return ""
-    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
-        return str(errors[0].get("message", ""))[:200]
-    return ""
+    return _first_error(errors)[0] if errors else ""
+
+
+def _first_error(errors: Any) -> tuple[str, str]:
+    """The first GraphQL error's message (bounded) and extensions code, whatever its shape."""
+    first = errors[0] if isinstance(errors, list) and errors else errors
+    if not isinstance(first, dict):
+        return str(first)[:200], ""
+    extensions = first.get("extensions")
+    code = extensions.get("code") if isinstance(extensions, dict) else None
+    return str(first.get("message") or "unknown error")[:200], str(code or "")
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """Retry-After as a number of seconds, or None when absent or not a usable number
+    ("soon", an HTTP date, NaN, or a negative value), which falls back to backoff."""
+    try:
+        seconds = float(value) if value else None
+    except ValueError:
+        return None
+    if seconds is None or not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
 
 
 def _money(value: dict[str, str]) -> str:
