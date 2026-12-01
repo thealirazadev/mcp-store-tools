@@ -20,6 +20,7 @@ from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from mcp_store_tools.audit import audit
+from mcp_store_tools.budget import MeteredStorefront, UpstreamBudget
 from mcp_store_tools.http import serve
 from mcp_store_tools.storefront import (
     DEMO_SHOP,
@@ -63,7 +64,7 @@ class CartItem(BaseModel):
     quantity: Annotated[int, Field(ge=1, le=99)] = 1
 
 
-def build_server(store: Storefront) -> MCPServer:
+def build_server(store: Storefront, budget: UpstreamBudget | None = None) -> MCPServer:
     server = MCPServer(
         name="mcp-store-tools",
         version=version("mcp-store-tools"),
@@ -74,6 +75,8 @@ def build_server(store: Storefront) -> MCPServer:
             "build_cart_link only creates a link; the shopper decides whether to buy." + UNTRUSTED
         ),
     )
+    if budget is not None:
+        server.middleware.append(budget.middleware)
 
     def call(fn: Any, *args: Any) -> Any:
         try:
@@ -412,13 +415,27 @@ def optional_code(variable: str, pattern: str, example: str) -> str | None:
 
 def rate_limit_from_env() -> int:
     """Requests per minute per client; 0 turns the limit off, unset or empty keeps 120."""
-    value = os.environ.get("MCP_RATE_LIMIT", "").strip()
+    return whole_number_from_env("MCP_RATE_LIMIT", 120, "requests per minute")
+
+
+def budget_from_env() -> UpstreamBudget:
+    """Store requests one tool call may send (default 60) and one client may send per minute
+    (default 300); 0 turns either off, unset or empty keeps the default."""
+    return UpstreamBudget(
+        per_call=whole_number_from_env("MCP_UPSTREAM_PER_CALL", 60, "store requests"),
+        per_minute=whole_number_from_env(
+            "MCP_UPSTREAM_PER_MINUTE", 300, "store requests per minute"
+        ),
+    )
+
+
+def whole_number_from_env(variable: str, default: int, unit: str) -> int:
+    value = os.environ.get(variable, "").strip()
     if not value:
-        return 120
+        return default
     if not re.fullmatch(r"[0-9]+", value):
         raise SystemExit(
-            "mcp-store-tools: MCP_RATE_LIMIT must be a whole number of requests per minute "
-            "(0 turns the limit off)"
+            f"mcp-store-tools: {variable} must be a whole number of {unit} (0 turns the limit off)"
         )
     return int(value)
 
@@ -448,7 +465,8 @@ def main(argv: list[str] | None = None) -> None:
     # httpx logs every request at INFO; MCP clients surface server stderr in their logs.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     config = Config(DEMO_SHOP, token="") if args.demo else config_from_env()
-    server = build_server(Storefront(config))
+    budget = budget_from_env()
+    server = build_server(MeteredStorefront(config, budget), budget)
     try:
         run(server, config, args)
     except KeyboardInterrupt:
