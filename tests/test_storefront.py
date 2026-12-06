@@ -1,4 +1,6 @@
 import copy
+import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from typing import Any
 
@@ -186,6 +188,21 @@ def test_policies_and_collections_are_cached_but_products_are_not() -> None:
     now[0] = 301.0
     store.policies()
     assert len(calls) == 5
+
+
+def test_concurrent_callers_share_one_cache_refresh() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def slow(payload: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.05)
+        return fakes.respond(payload)
+
+    store = Storefront(CONFIG, transport=fakes.transport(slow, calls))
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: store.policies(), range(8)))
+
+    assert len(calls) == 1
+    assert all(result == results[0] for result in results)
 
 
 def test_network_errors_are_retried_then_reported() -> None:

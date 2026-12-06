@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Concurrent tool calls that find the policies, collections, store info or page cache expired
+  wait for one refresh instead of each sending the same request to the store.
 - A 200 response that is not JSON (a password or maintenance page) is reported as a store
   error instead of a decode traceback.
 - `search_products` bounds option names (1 to 100 characters) as it already bounded values.

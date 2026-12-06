@@ -8,6 +8,7 @@ import html
 import math
 import random
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -328,6 +329,7 @@ class Storefront:
         # None until the first product lookup shows whether the token may read stock counts.
         self._inventory: bool | None = None
         self._cache: dict[str, tuple[float, Any]] = {}
+        self._cache_locks: dict[str, threading.Lock] = {}
         self._config = config
         self._max_retries = max_retries
         self._backoff = backoff
@@ -416,12 +418,15 @@ class Storefront:
         return self.query(without, variables, country)
 
     def _cached(self, key: str, load: Callable[[], Any]) -> Any:
-        hit = self._cache.get(key)
-        if hit and self._clock() - hit[0] < CACHE_SECONDS:
-            return hit[1]
-        value = load()
-        self._cache[key] = (self._clock(), value)
-        return value
+        # Tool calls run in worker threads. One lock per key makes callers that miss together
+        # wait for a single load instead of each sending the same request to the store.
+        with self._cache_locks.setdefault(key, threading.Lock()):
+            hit = self._cache.get(key)
+            if hit and self._clock() - hit[0] < CACHE_SECONDS:
+                return hit[1]
+            value = load()
+            self._cache[key] = (self._clock(), value)
+            return value
 
     def _wait(self, attempt: int, retry_after: str | None) -> None:
         """Honour the server's Retry-After seconds when given, else exponential backoff with
