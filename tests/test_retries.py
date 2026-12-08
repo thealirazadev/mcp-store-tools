@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
-from mcp_store_tools.storefront import Config, Storefront, StorefrontError
+from mcp_store_tools.storefront import QUERY_DEADLINE, Config, Storefront, StorefrontError
 
 CONFIG = Config(shop="demo.myshopify.com", token="public-token")
 THROTTLED = {"errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}}]}
@@ -96,3 +96,67 @@ def test_a_client_error_body_of_the_wrong_shape_is_ignored() -> None:
 
     with pytest.raises(StorefrontError, match=r"error \(400\)\.$"):
         store.query("{ shop { name } }")
+
+
+def slow_store(
+    status: int | None, seconds: float, **options: Any
+) -> tuple[Storefront, list[float], list[float]]:
+    """A store whose every answer takes ``seconds`` on a fake clock; ``None`` times out."""
+    now = [0.0]
+    timeouts: list[float] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        now[0] += min(seconds, timeouts[-1])
+        if status is None:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(status, headers={"Retry-After": "10"})
+
+    def sleep(delay: float) -> None:
+        now[0] += delay
+
+    store = Storefront(
+        CONFIG,
+        transport=httpx.MockTransport(answer),
+        sleep=sleep,
+        clock=lambda: now[0],
+        jitter=lambda: 0.0,
+        **options,
+    )
+    return store, now, timeouts
+
+
+@pytest.mark.parametrize(
+    ("status", "message"), [(None, "did not respond"), (503, "busy"), (429, "busy")]
+)
+def test_a_failing_store_query_gives_up_before_clients_do(status: int | None, message: str) -> None:
+    # Four 15 s timeouts plus 10 s Retry-After waits used to take up to 90 s, past the 60 s
+    # many MCP clients wait for a tool call. Retries now stop inside QUERY_DEADLINE.
+    store, now, timeouts = slow_store(status, 15.0)
+
+    with pytest.raises(StorefrontError, match=message):
+        store.query("{ shop { name } }")
+
+    assert now[0] <= QUERY_DEADLINE < 55
+    assert len(timeouts) >= 2  # still retried, just not past the deadline
+    assert all(t <= 15 for t in timeouts)
+
+
+def test_the_last_attempt_only_gets_the_time_that_is_left() -> None:
+    store, now, timeouts = slow_store(None, 15.0, backoff=4.0)
+
+    with pytest.raises(StorefrontError):
+        store.query("{ shop { name } }")
+
+    # 15 s + 2 s wait + 15 s + 4 s wait = 36 s, so the third attempt may use 14 s.
+    assert timeouts == [15.0, 15.0, QUERY_DEADLINE - 36.0]
+    assert now[0] == QUERY_DEADLINE
+
+
+def test_fast_failures_keep_every_retry() -> None:
+    store, _now, timeouts = slow_store(503, 0.1)
+
+    with pytest.raises(StorefrontError, match="busy"):
+        store.query("{ shop { name } }")
+
+    assert len(timeouts) == 4  # max_retries=3, unchanged when time allows

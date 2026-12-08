@@ -28,6 +28,13 @@ RETRY_STATUS = frozenset({429, 430, 500, 502, 503, 504})
 # GraphQL error codes that mean "try again", sent with a 200 status.
 RETRY_CODES = frozenset({"THROTTLED"})
 MAX_RETRY_WAIT = 10.0
+# One request's timeout, and the most one query may take, retries and waits included. Many MCP
+# clients give up on a tool call after 60 s, so a store that keeps failing is reported well
+# before that instead of being retried past it.
+REQUEST_TIMEOUT = 15.0
+QUERY_DEADLINE = 50.0
+# A retry is only worth sending when at least this long is left before the deadline.
+MIN_ATTEMPT_SECONDS = 5.0
 # Enough for every size/colour grid; beyond this the answer is flagged, not silently cut.
 MAX_VARIANTS = 100
 # Policies and collections rarely change; products are never cached so stock stays live.
@@ -407,7 +414,7 @@ class Storefront:
         self._sleep = sleep
         self._client = httpx.Client(
             transport=transport,
-            timeout=15,
+            timeout=REQUEST_TIMEOUT,
             headers={
                 "X-Shopify-Storefront-Access-Token": config.token,
                 "Content-Type": "application/json",
@@ -424,19 +431,21 @@ class Storefront:
                 "country": country or self._config.country,
                 "language": self._config.language,
             }
+        start = self._clock()
         for attempt in range(self._max_retries + 1):
+            left = QUERY_DEADLINE - (self._clock() - start)
             try:
                 response = self._client.post(
-                    self._config.endpoint, json={"query": document, "variables": variables}
+                    self._config.endpoint,
+                    json={"query": document, "variables": variables},
+                    timeout=min(REQUEST_TIMEOUT, left),
                 )
             except httpx.HTTPError as exc:
-                if attempt < self._max_retries:
-                    self._wait(attempt, None)
+                if self._retry(attempt, None, start):
                     continue
                 raise StorefrontError("The store did not respond. Try again shortly.") from exc
             if response.status_code in RETRY_STATUS:
-                if attempt < self._max_retries:
-                    self._wait(attempt, response.headers.get("Retry-After"))
+                if self._retry(attempt, response.headers.get("Retry-After"), start):
                     continue
                 break
             if response.status_code in (401, 403):
@@ -461,8 +470,7 @@ class Storefront:
                 message, code = _first_error(body["errors"])
                 if code in RETRY_CODES:
                     # Shopify can answer 200 with a THROTTLED error instead of a 429.
-                    if attempt < self._max_retries:
-                        self._wait(attempt, None)
+                    if self._retry(attempt, None, start):
                         continue
                     break
                 raise StorefrontError(f"The store could not answer the query: {message}")
@@ -499,14 +507,23 @@ class Storefront:
             self._cache[key] = (self._clock(), value)
             return value
 
-    def _wait(self, attempt: int, retry_after: str | None) -> None:
-        """Honour the server's Retry-After seconds when given, else exponential backoff with
-        jitter, so callers throttled together do not all retry in the same instant."""
+    def _retry(self, attempt: int, retry_after: str | None, start: float) -> bool:
+        """Wait before another attempt and return True, or return False when retries are used
+        up or the wait plus a useful attempt would run past QUERY_DEADLINE.
+
+        The wait honours the server's Retry-After seconds when given, else exponential backoff
+        with jitter, so callers throttled together do not all retry in the same instant."""
+        if attempt >= self._max_retries:
+            return False
         delay = _retry_after_seconds(retry_after)
         if delay is None:
             step = self._backoff * 2**attempt
             delay = step / 2 + self._jitter() * step / 2
-        self._sleep(min(max(delay, 0.0), MAX_RETRY_WAIT))
+        delay = min(max(delay, 0.0), MAX_RETRY_WAIT)
+        if self._clock() - start + delay + MIN_ATTEMPT_SECONDS > QUERY_DEADLINE:
+            return False
+        self._sleep(delay)
+        return True
 
     def search_products(
         self,

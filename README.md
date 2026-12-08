@@ -138,7 +138,8 @@ claude mcp add my-store --env SHOPIFY_STORE_DOMAIN=your-store.myshopify.com \
 | `MCP_UPSTREAM_PER_MINUTE` | no | Most store requests one client may send per minute, default `300` (`0`: no limit) |
 
 Policies and collections are cached for five minutes; products, prices, and stock are always
-fetched live. Shopify throttling is retried with backoff, honouring `Retry-After`.
+fetched live. Shopify throttling is retried with backoff, honouring `Retry-After`, for at most 50 seconds
+per store query, so a client that waits 60 seconds gets the error instead of a timeout.
 
 ### Cursor, VS Code, Windsurf, Codex, Gemini CLI
 

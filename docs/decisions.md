@@ -54,6 +54,13 @@ throttled together do not retry in the same instant. A `Retry-After` that is not
 non-negative number, an error list of an unexpected shape, or an answer without `data` is
 reported as a store error instead of escaping as a Python exception.
 
+Retries stop at a deadline: one store query, waits included, takes at most 50 seconds, and a
+retry is only sent when at least 5 seconds are left, with its timeout cut to the time that is
+left. Four 15-second timeouts with 10-second waits could otherwise take about 90 seconds, past
+the 60 seconds many MCP clients wait for a tool call, so the client gave up before the server's
+error arrived. A tool that sends several queries (a catalog walk) is bounded per query, not as a
+whole.
+
 ## 5. Tests never call Shopify
 
 The GraphQL client takes an `httpx` transport, so tests run against `httpx.MockTransport` with

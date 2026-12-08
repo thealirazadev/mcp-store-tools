@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A store query that keeps failing gives up within 50 seconds, retries and waits included,
+  instead of up to about 90. Clients that stop waiting for a tool call at 60 seconds now get the
+  store error instead of their own timeout.
 - Product, collection, page, article and policy text no longer includes the text of elements a
   shopper cannot see (inline `display:none`, `visibility:hidden`, zero opacity or font size, the
   `hidden` attribute, templates). Product and collection descriptions are now read from
