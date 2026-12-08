@@ -475,8 +475,14 @@ class Storefront:
                 if product is not None:
                     results.append(product)
             # A store that ignores the option or price filter fills a page with products the
-            # checks above drop; read on instead of answering with fewer matches than exist.
-            if len(results) >= limit or cursor is None or seen >= MAX_SEARCH_CANDIDATES:
+            # checks above drop; read on instead of answering with fewer matches than exist. An
+            # empty page cannot move the search forward, whatever its pageInfo claims.
+            if (
+                len(results) >= limit
+                or cursor is None
+                or not nodes
+                or seen >= MAX_SEARCH_CANDIDATES
+            ):
                 return results[:limit]
             page = {**(fallback if keyword else variables), "after": cursor}
             page["first"] = min(SEARCH_PAGE, MAX_SEARCH_CANDIDATES - seen)
@@ -709,8 +715,8 @@ class Storefront:
         self, max_products: int, collection: str | None = None, country: str | None = None
     ) -> tuple[list[dict[str, Any]], bool] | None:
         """Walk the catalog (or one collection) in title order; returns (products, truncated),
-        or None when the collection does not exist. Truncated means the product cap or the time
-        budget (WALK_SECONDS) ended the walk before the last page."""
+        or None when the collection does not exist. Truncated means the product cap, the time
+        budget (WALK_SECONDS), or an empty page ended the walk before the last page."""
         products: list[dict[str, Any]] = []
         cursor = None
         started = self._clock()
@@ -725,6 +731,10 @@ class Storefront:
             cursor = page["next_cursor"]
             if cursor is None:
                 return products, False
+            if not page["products"]:
+                # An empty page that still claims more would repeat forever: before the first
+                # product the time budget does not apply, and the upstream budget may be off.
+                return products, True
         return products, True
 
     def deals(

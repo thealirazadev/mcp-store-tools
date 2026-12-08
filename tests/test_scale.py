@@ -3,6 +3,7 @@ count correctly, honour Retry-After, and stay fast."""
 
 import json
 import time
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -137,3 +138,52 @@ def test_the_first_page_is_always_read() -> None:
     walked = store.all_products(TOTAL)
     assert walked is not None and len(walked[0]) == 100 and walked[1] is True
     assert len(requests) == 1
+
+
+def stalled_transport(requests: list[int], first_page: list[dict[str, Any]]) -> httpx.MockTransport:
+    """A store whose pages after the first are empty yet always claim another page follows."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(1)
+        if len(requests) > 20:
+            raise AssertionError("paging never stopped")
+        document = json.loads(request.content)["query"]
+        nodes = first_page if len(requests) == 1 else []
+        page = {"nodes": nodes, "pageInfo": {"hasNextPage": True, "endCursor": "c"}}
+        key = "search" if "query Search" in document else "products"
+        return httpx.Response(200, json={"data": {key: page}})
+
+    return httpx.MockTransport(handle)
+
+
+def test_an_empty_page_ends_the_catalog_walk() -> None:
+    """With no upstream budget (MCP_UPSTREAM_PER_CALL=0) a store that kept answering empty pages
+    with hasNextPage held the tool call forever: the time budget only starts counting once a
+    product has been read."""
+    requests: list[int] = []
+    store = Storefront(Config("demo.myshopify.com", "t"), transport=stalled_transport(requests, []))
+
+    assert store.all_products(TOTAL) == ([], True)
+    assert len(requests) == 1
+
+    requests.clear()
+    first = [product(i) for i in range(100)]
+    store = Storefront(
+        Config("demo.myshopify.com", "t"), transport=stalled_transport(requests, first)
+    )
+    walked = store.all_products(TOTAL)
+    assert walked is not None and len(walked[0]) == 100 and walked[1] is True
+    assert len(requests) == 2
+
+
+def test_an_empty_page_ends_a_filtered_search() -> None:
+    """A filter that drops every result makes search read on; empty pages must end it."""
+    from tests import fakes
+
+    requests: list[int] = []
+    store = Storefront(
+        Config("demo.myshopify.com", "t"), transport=stalled_transport(requests, [fakes.PRODUCT])
+    )
+
+    assert store.search_products("shoe", 5, max_price=Decimal("10")) == []
+    assert len(requests) == 2

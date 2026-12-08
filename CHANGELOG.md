@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `audit_catalog`, `find_deals` and filtered `search_products` stop paging at an empty page
+  that still claims a next page. Before, such a store kept the call reading pages until the
+  upstream budget ran out, or forever with `MCP_UPSTREAM_PER_CALL=0`.
 - Concurrent tool calls that find the policies, collections, store info or page cache expired
   wait for one refresh instead of each sending the same request to the store.
 - A 200 response that is not JSON (a password or maintenance page) is reported as a store
