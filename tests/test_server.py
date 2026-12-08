@@ -226,18 +226,38 @@ async def test_prompts_are_listed_and_name_only_real_tools() -> None:
     sys.platform == "win32", reason="SIGINT cannot be sent to a child process on Windows"
 )
 def test_ctrl_c_stops_the_server_once_without_a_traceback() -> None:
+    import json
+    import select
     import signal
     import subprocess
     import sys
-    import time
 
     server = subprocess.Popen(
         [sys.executable, "-m", "mcp_store_tools.server", "--demo"],
         stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
-    time.sleep(1.5)
+    assert server.stdin is not None and server.stdout is not None
+    # Wait until the server answers an MCP initialize, not a fixed sleep: on a slow or busy
+    # machine the import alone can take longer, and a Ctrl+C during import is not the case
+    # under test.
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"},
+        },
+    }
+    server.stdin.write(json.dumps(initialize) + "\n")
+    server.stdin.flush()
+    ready, _, _ = select.select([server.stdout], [], [], 60)
+    assert ready, "server did not answer initialize"
+    assert json.loads(server.stdout.readline())["id"] == 1
     server.send_signal(signal.SIGINT)
     _, stderr = server.communicate(timeout=5)
 
