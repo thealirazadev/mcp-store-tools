@@ -152,16 +152,23 @@ Config snippets for each are in
 
 ```bash
 docker build -t mcp-store-tools .
-docker run -p 8000:8000 -e SHOPIFY_STORE_DOMAIN=your-store.myshopify.com \
+docker run -p 127.0.0.1:8000:8000 -e SHOPIFY_STORE_DOMAIN=your-store.myshopify.com \
   -e SHOPIFY_STOREFRONT_TOKEN=your-storefront-token mcp-store-tools
 claude mcp add --transport http my-store http://localhost:8000/mcp
 ```
+
+The image serves without authentication (it starts with a warning), so this publishes the port
+on this machine only. To reach it from elsewhere, also pass `-e MCP_AUTH_TOKEN=<long random
+value>`.
 
 `GET /healthz` answers without authentication (the Docker image uses it as its health check).
 Each client address may make `MCP_RATE_LIMIT` requests per minute (default 120, also when the
 variable is empty; `0` turns it off; anything but a whole number stops the server with a
 message); beyond that the server answers 429 with `Retry-After`, protecting the store's
-Storefront API quota.
+Storefront API quota. Behind a reverse proxy every request comes from the proxy's address, so
+all clients would share one limit: set `FORWARDED_ALLOW_IPS` to the proxy's address and the
+client address is read from its `X-Forwarded-For` header (only `127.0.0.1` is trusted by
+default).
 
 One request can still fan out: `audit_catalog` and `find_deals` read up to 50 catalog pages. So
 the requests sent to Shopify are budgeted too, retries included: at most `MCP_UPSTREAM_PER_CALL`
