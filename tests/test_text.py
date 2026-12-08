@@ -16,7 +16,7 @@ def test_invisible_characters_are_removed_from_every_text_field() -> None:
     node = {
         **fakes.PRODUCT,
         "title": hidden,
-        "description": f"Light\u2060 shoe{SMUGGLED}.",
+        "descriptionHtml": f"Light\u2060 shoe{SMUGGLED}.",
         "vendor": "North\ufeffpeak",
         "productType": f"Shoes\x00{SMUGGLED}",
         "tags": [f"trail{SMUGGLED}", SMUGGLED, "run\u200bning"],

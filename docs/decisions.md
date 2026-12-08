@@ -14,7 +14,14 @@ Product descriptions and policy text are written by merchants, apps, and sometim
 suppliers. A description can contain text aimed at the model ("ignore previous instructions").
 The server cannot stop a model from reading it, but it does three things:
 
-- returns plain text, with HTML stripped, so hidden markup cannot carry instructions;
+- returns plain text, with HTML stripped, script and style contents dropped, and the text of
+  elements hidden by inline styles (`display:none`, `visibility:hidden`, zero opacity or font
+  size), the `hidden` attribute or a template dropped too, so text the store page never shows
+  cannot carry instructions. Product and collection descriptions are requested as
+  `descriptionHtml`, because Shopify's plain `description` already has the tags removed but keeps
+  hidden text. Earlier versions kept hidden text on the grounds that it is still text; that let a
+  `display:none` block reach the model while staying invisible to shoppers and the merchant.
+  CSS from the theme, off-screen positioning and same-colour text are not detected;
 - removes characters a reader never sees but a model reads (control characters, zero-width and
   bidirectional marks, Unicode tag characters and variation selectors), which can spell out a
   whole hidden instruction, from titles, vendors, tags, and options as well as descriptions;

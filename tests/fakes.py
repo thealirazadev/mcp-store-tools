@@ -9,7 +9,7 @@ import httpx
 PRODUCT = {
     "handle": "trail-runner",
     "title": "Trail Runner",
-    "description": "Light shoe for <b>rough</b> trails.",
+    "descriptionHtml": "Light shoe for <b>rough</b> trails.",
     "vendor": "Northpeak",
     "productType": "Shoes",
     "tags": ["running", "trail"],
@@ -74,7 +74,7 @@ COLLECTIONS = [
     {
         "handle": "shoes",
         "title": "Shoes",
-        "description": "Road and <i>trail</i> shoes.",
+        "descriptionHtml": "Road and <i>trail</i> shoes.",
         "onlineStoreUrl": "https://demo.example/collections/shoes",
     }
 ]

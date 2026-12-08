@@ -19,7 +19,7 @@ def product(i: int) -> dict[str, Any]:
     return {
         "handle": f"p-{i}",
         "title": f"Product {i:05d}" if i % 100 else "Duplicate",
-        "description": "x" * (150 if i % 10 else 20),  # every 10th is short
+        "descriptionHtml": "x" * (150 if i % 10 else 20),  # every 10th is short
         "vendor": "V",
         "productType": "T",
         "tags": ["t"],

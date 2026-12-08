@@ -198,8 +198,12 @@ for the merchant.
 Product descriptions and policies are written by merchants and suppliers, so the server treats
 them as untrusted:
 
-- HTML is stripped to plain text (script and style contents are dropped), so markup cannot hide
-  instructions.
+- HTML is stripped to plain text. Script and style contents are dropped, and so is the text of
+  elements a shopper cannot see: inline `display:none`, `visibility:hidden`, zero opacity or
+  font size, the `hidden` attribute, and templates. Product and collection descriptions are read
+  as HTML (`descriptionHtml`) for this, because Shopify's plain `description` keeps that text.
+  Text hidden by other means (a theme stylesheet class, off-screen positioning, text the same
+  colour as the background) is not detected and is returned like any other text.
 - Characters a person never sees but a model reads (zero-width and bidirectional marks,
   Unicode tag characters) are removed from every field, titles and tags included, so an
   instruction cannot be hidden in plain sight.

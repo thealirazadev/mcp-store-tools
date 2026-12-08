@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Product, collection, page, article and policy text no longer includes the text of elements a
+  shopper cannot see (inline `display:none`, `visibility:hidden`, zero opacity or font size, the
+  `hidden` attribute, templates). Product and collection descriptions are now read from
+  `descriptionHtml`, because Shopify's plain `description` keeps hidden text; line breaks in
+  descriptions now follow the HTML paragraphs.
 - `audit_catalog`, `find_deals` and filtered `search_products` stop paging at an empty page
   that still claims a next page. Before, such a store kept the call reading pages until the
   upstream budget ran out, or forever with `MCP_UPSTREAM_PER_CALL=0`.

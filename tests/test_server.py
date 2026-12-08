@@ -459,7 +459,7 @@ def verbose(payload: dict[str, Any]) -> dict[str, Any]:
     }
     dumped = json.dumps(fakes.respond(payload))
     answer: dict[str, Any] = json.loads(
-        dumped.replace(str(fakes.PRODUCT["description"]), long_text)
+        dumped.replace(str(fakes.PRODUCT["descriptionHtml"]), long_text)
     )
     search = answer.get("data", {}).get("search")
     if search and search["nodes"] and "variants" in search["nodes"][0]:

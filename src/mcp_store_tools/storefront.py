@@ -51,9 +51,11 @@ _VARIANT_PRICE_FIELDS = f"""
   }}
 """
 
+# descriptionHtml, not description: Shopify's plain-text description keeps the text of hidden
+# elements, which plain_text can only drop while it still sees the markup.
 _PRODUCT_FIELDS = (
     """
-  handle title description vendor productType tags onlineStoreUrl availableForSale
+  handle title descriptionHtml vendor productType tags onlineStoreUrl availableForSale
   featuredImage { url altText }
   priceRange { minVariantPrice { amount currencyCode } maxVariantPrice { amount currencyCode } }
   compareAtPriceRange { maxVariantPrice { amount currencyCode } }
@@ -175,7 +177,7 @@ query CollectionBrowse(
 
 COLLECTIONS_QUERY = (
     f"query Collections({_CTX_VARS}) {_CTX} {{ collections(first: 100) "
-    "{ nodes { handle title description onlineStoreUrl } } }"
+    "{ nodes { handle title descriptionHtml onlineStoreUrl } } }"
 )
 
 # sort name -> (ProductSortKeys, ProductCollectionSortKeys, reverse)
@@ -252,29 +254,98 @@ class StorefrontError(Exception):
     """A failure safe to show the model: no tokens, URLs with secrets, or stack traces."""
 
 
+# Elements that never hold text, so a hidden flag on one hides nothing after it.
+_VOID = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
+)
+# Opening one of these closes an open <p>, as a browser does.
+_CLOSES_P = frozenset(
+    {
+        "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset",
+        "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+        "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul",
+    }
+)  # fmt: skip
+_LISTS = frozenset({"ul", "ol", "menu"})
+
+
+def _hidden_style(style: str) -> bool:
+    """True when an inline style keeps the element off the rendered page."""
+    for declaration in style.split(";"):
+        name, _, value = declaration.partition(":")
+        name = name.strip().lower()
+        value = re.sub(r"!\s*important", "", value.lower()).strip()
+        if name == "display" and value == "none":
+            return True
+        if name == "visibility" and value in ("hidden", "collapse"):
+            return True
+        zero = re.fullmatch(r"0+(?:\.0*)?(?:px|em|rem|pt|%)?|\.0+(?:px|em|rem|pt|%)?", value)
+        if name in ("opacity", "font-size") and zero:
+            return True
+    return False
+
+
+def _is_hidden(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+    if tag == "template":
+        return True
+    for name, value in attrs:
+        if name == "hidden" or (name == "style" and value and _hidden_style(value)):
+            return True
+    return False
+
+
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self._skip = 0
+        # Inside an element a shopper cannot see: that element, then the ones open inside it.
+        self._hidden: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style"):
+        if self._hidden:
+            if not self._closes_hidden(tag):
+                if tag not in _VOID:
+                    self._hidden.append(tag)
+                return
+            self._hidden = []
+        if tag not in _VOID and _is_hidden(tag, attrs):
+            self._hidden = [tag]
+        elif tag in ("script", "style"):
             self._skip += 1
         elif tag in ("p", "br", "li", "div", "h1", "h2", "h3", "h4", "tr"):
             self.parts.append("\n")
 
+    def _closes_hidden(self, tag: str) -> bool:
+        """A start tag that ends a hidden <p> or <li> without its end tag, as in a browser."""
+        root = self._hidden[0]
+        if root == "p":
+            return tag in _CLOSES_P
+        if root == "li":
+            return tag == "li" and not _LISTS.intersection(self._hidden[1:])
+        return False
+
     def handle_endtag(self, tag: str) -> None:
+        if self._hidden:
+            if tag in self._hidden:
+                del self._hidden[len(self._hidden) - 1 - self._hidden[::-1].index(tag) :]
+            elif self._hidden[0] in ("p", "li"):
+                # The parent closed, which closes the hidden <p> or <li> inside it.
+                self._hidden = []
+            return
         if tag in ("script", "style") and self._skip:
             self._skip -= 1
 
     def handle_data(self, data: str) -> None:
-        if not self._skip:
+        if not self._skip and not self._hidden:
             self.parts.append(data)
 
 
 def plain_text(value: str | None, limit: int = MAX_TEXT) -> str:
-    """HTML to bounded plain text: hidden markup cannot carry instructions to the model."""
+    """HTML to bounded plain text. Script and style contents are dropped, and so is the text of
+    elements a shopper cannot see (display:none, visibility:hidden, zero opacity or font size in
+    an inline style, the hidden attribute, templates), so markup cannot slip an instruction to
+    the model that the store page never shows."""
     if not value:
         return ""
     parser = _TextExtractor()
@@ -528,7 +599,7 @@ class Storefront:
             {
                 "handle": c["handle"],
                 "title": short_text(c["title"]),
-                "description": plain_text(c.get("description"), limit=500),
+                "description": plain_text(c.get("descriptionHtml"), limit=500),
                 "url": c.get("onlineStoreUrl") or "",
             }
             for c in nodes
@@ -919,7 +990,7 @@ def _product(node: dict[str, Any]) -> dict[str, Any]:
     return {
         "handle": node["handle"],
         "title": short_text(node["title"]),
-        "description": plain_text(node.get("description")),
+        "description": plain_text(node.get("descriptionHtml")),
         "vendor": short_text(node.get("vendor")),
         "type": short_text(node.get("productType")),
         "tags": _tags(node.get("tags")),
