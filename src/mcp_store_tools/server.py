@@ -491,8 +491,9 @@ def main(argv: list[str] | None = None) -> None:
         help="stdio for local clients (default); http serves Streamable HTTP at /mcp",
     )
     parser.add_argument("--host", default="127.0.0.1", help="http bind address")
+    # A string default goes through type=int too, so a bad PORT is a usage error, not a traceback.
     parser.add_argument(
-        "--port", type=int, default=int(os.environ.get("PORT", "8000")), help="http port"
+        "--port", type=int, default=os.environ.get("PORT", "8000"), help="http port"
     )
     parser.add_argument("--version", action="version", version=version("mcp-store-tools"))
     args = parser.parse_args(argv)

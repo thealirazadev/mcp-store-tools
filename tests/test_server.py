@@ -282,6 +282,25 @@ def test_main_reports_ctrl_c_and_exits_130(
     assert "stopped" in capsys.readouterr().err
 
 
+def test_port_comes_from_the_environment_and_a_bad_one_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import mcp_store_tools.server as srv
+
+    ports: list[int] = []
+    monkeypatch.setattr(srv, "run", lambda server, config, args: ports.append(args.port))
+    monkeypatch.setenv("PORT", "9000")
+    srv.main(["--demo"])
+    assert ports == [9000]
+
+    monkeypatch.setenv("PORT", "eighty")
+    with pytest.raises(SystemExit) as stopped:
+        srv.main(["--demo"])
+    assert stopped.value.code == 2
+    assert "invalid int value" in capsys.readouterr().err
+    assert ports == [9000]
+
+
 def test_run_serves_the_chosen_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     import argparse
 
