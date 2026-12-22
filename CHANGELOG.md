@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `search_products` with options and a price range lists only matching variants inside the
+  range. A product whose price range overlapped the bounds through other variants was returned
+  with the requested size or colour even when that variant cost more (or less) than asked.
 - `list_collections` and the `store://collections` resource list every collection up to 1,000,
   read 250 at a time. They stopped at the first 100 without saying so, so on a larger store
   `browse_products` and `find_deals` could not be pointed at a collection the model never saw.

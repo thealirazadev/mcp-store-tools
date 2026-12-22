@@ -786,3 +786,15 @@ def test_collections_stop_at_the_last_page() -> None:
 
     assert [c["handle"] for c in store.collections()] == ["first", "second"]
     assert [call["variables"]["after"] for call in calls] == [None, "next"]
+
+
+def test_option_search_keeps_only_variants_inside_the_price_range() -> None:
+    store = Storefront(CONFIG, transport=fakes.transport())
+
+    # The product runs 89 to 99, but its US 12 costs 99 and its US 9 costs 89.
+    over = store.search_products("shoe", 5, max_price=Decimal("95"), options={"Size": "US 12"})
+    under = store.search_products("shoe", 5, min_price=Decimal("95"), options={"Size": "US 9"})
+    fits = store.search_products("shoe", 5, max_price=Decimal("95"), options={"Size": "US 9"})
+
+    assert over == [] and under == []
+    assert [v["id"] for v in fits[0]["matching_variants"]] == ["1001"]

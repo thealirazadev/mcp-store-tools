@@ -924,16 +924,24 @@ def _search_match(
         return None
     product = _product(node)
     if options:
-        # Stores often ignore the option filter, so match real variants here.
+        # Stores often ignore the option filter, so match real variants here. A variant has to
+        # be in the price range too: the product's range can overlap it through other variants
+        # while the size asked for costs more.
         matching = [
             _variant(v)
             for v in node.get("variants", {}).get("nodes", [])
-            if _has_options(v, options) and (v["availableForSale"] or not in_stock_only)
+            if _has_options(v, options)
+            and (v["availableForSale"] or not in_stock_only)
+            and _in_range(Decimal(v["price"]["amount"]), min_price, max_price)
         ]
         if not matching:
             return None
         product["matching_variants"] = matching
     return product
+
+
+def _in_range(price: Decimal, low: Decimal | None, high: Decimal | None) -> bool:
+    return (low is None or price >= low) and (high is None or price <= high)
 
 
 def _option_key(text: str) -> str:
