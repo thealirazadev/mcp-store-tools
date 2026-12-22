@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `list_collections` and the `store://collections` resource list every collection up to 1,000,
+  read 250 at a time. They stopped at the first 100 without saying so, so on a larger store
+  `browse_products` and `find_deals` could not be pointed at a collection the model never saw.
 - A store query that keeps failing gives up within 50 seconds, retries and waits included,
   instead of up to about 90. Clients that stop waiting for a tool call at 60 seconds now get the
   store error instead of their own timeout.

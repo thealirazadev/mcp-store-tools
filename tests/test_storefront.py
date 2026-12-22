@@ -7,7 +7,14 @@ from typing import Any
 import httpx
 import pytest
 
-from mcp_store_tools.storefront import Config, Storefront, StorefrontError, plain_text
+from mcp_store_tools.storefront import (
+    COLLECTION_PAGE,
+    MAX_COLLECTIONS,
+    Config,
+    Storefront,
+    StorefrontError,
+    plain_text,
+)
 from tests import fakes
 
 CONFIG = Config(shop="demo.myshopify.com", token="public-token")
@@ -744,3 +751,38 @@ def test_the_keyword_fallback_reads_on_too() -> None:
     operations = ["Keyword" in c["query"] for c in calls]
     assert operations[0] is False and all(operations[1:])
     assert all("filters" not in c["variables"] for c in calls[1:])
+
+
+def test_collections_are_read_past_the_first_page_up_to_the_cap() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def respond(payload: dict[str, Any]) -> dict[str, Any]:
+        page = int(payload["variables"]["after"] or 0)
+        nodes = [
+            {"handle": f"c-{page}-{i}", "title": f"C {i}", "onlineStoreUrl": None}
+            for i in range(payload["variables"]["first"])
+        ]
+        info = {"hasNextPage": True, "endCursor": str(page + 1)}
+        return {"data": {"collections": {"nodes": nodes, "pageInfo": info}}}
+
+    store = Storefront(CONFIG, transport=fakes.transport(respond, calls=calls))
+    collections = store.collections()
+
+    assert len(collections) == MAX_COLLECTIONS
+    assert len(calls) == MAX_COLLECTIONS // COLLECTION_PAGE
+    assert collections[COLLECTION_PAGE]["handle"] == "c-1-0"
+
+
+def test_collections_stop_at_the_last_page() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def respond(payload: dict[str, Any]) -> dict[str, Any]:
+        after = payload["variables"]["after"]
+        nodes = [{"handle": "second" if after else "first", "title": "C"}]
+        info = {"hasNextPage": after is None, "endCursor": None if after else "next"}
+        return {"data": {"collections": {"nodes": nodes, "pageInfo": info}}}
+
+    store = Storefront(CONFIG, transport=fakes.transport(respond, calls=calls))
+
+    assert [c["handle"] for c in store.collections()] == ["first", "second"]
+    assert [call["variables"]["after"] for call in calls] == [None, "next"]

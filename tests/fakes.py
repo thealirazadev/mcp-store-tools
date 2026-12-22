@@ -170,7 +170,8 @@ def respond(payload: dict[str, Any]) -> dict[str, Any]:
     if "query Browse" in query:
         return {"data": {"products": page(payload["variables"]["after"] is None)}}
     if "query Collections" in query:
-        return {"data": {"collections": {"nodes": COLLECTIONS}}}
+        last = {"hasNextPage": False, "endCursor": None}
+        return {"data": {"collections": {"nodes": COLLECTIONS, "pageInfo": last}}}
     if "query Policies" in query:
         return {"data": {"shop": POLICIES}}
     return {"errors": [{"message": "unknown operation"}]}

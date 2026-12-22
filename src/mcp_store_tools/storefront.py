@@ -182,9 +182,14 @@ query CollectionBrowse(
 }}
 """
 
+# Collections are read a page at a time (250 is the Storefront API's largest page), up to
+# MAX_COLLECTIONS, so a store with more than one page of collections lists them all.
+COLLECTION_PAGE = 250
+MAX_COLLECTIONS = 1000
 COLLECTIONS_QUERY = (
-    f"query Collections({_CTX_VARS}) {_CTX} {{ collections(first: 100) "
-    "{ nodes { handle title descriptionHtml onlineStoreUrl } } }"
+    f"query Collections($first: Int!, $after: String, {_CTX_VARS}) {_CTX} {{ "
+    "collections(first: $first, after: $after) "
+    "{ nodes { handle title descriptionHtml onlineStoreUrl } pageInfo { hasNextPage endCursor } } }"
 )
 
 # sort name -> (ProductSortKeys, ProductCollectionSortKeys, reverse)
@@ -611,7 +616,16 @@ class Storefront:
         return result
 
     def _load_collections(self) -> list[dict[str, str]]:
-        nodes = self.query(COLLECTIONS_QUERY)["collections"]["nodes"]
+        nodes: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while len(nodes) < MAX_COLLECTIONS:
+            variables = {"first": COLLECTION_PAGE, "after": cursor}
+            page = self.query(COLLECTIONS_QUERY, variables)["collections"]
+            nodes.extend(page["nodes"])
+            info = page.get("pageInfo") or {}
+            cursor = info.get("endCursor")
+            if not page["nodes"] or not info.get("hasNextPage") or not cursor:
+                break
         return [
             {
                 "handle": c["handle"],
@@ -619,7 +633,7 @@ class Storefront:
                 "description": plain_text(c.get("descriptionHtml"), limit=500),
                 "url": c.get("onlineStoreUrl") or "",
             }
-            for c in nodes
+            for c in nodes[:MAX_COLLECTIONS]
         ]
 
     def browse(
